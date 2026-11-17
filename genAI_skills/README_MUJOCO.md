@@ -150,6 +150,8 @@ viewer geometry group 3, while the detailed visual surfaces remain visible.
 Headless MuJoCo CPU and Warp do not require these assets. An older saved config
 used with `--original_cfg` needs the `mujoco_visual_model` field added to its
 asset config to enable the detailed visuals; `None` keeps the basic rendering.
+Without these assets, `scripts/play.py --no-visual-model` sets it to `None`
+after loading the (saved) config, rendering the URDF collision geometry.
 
 ### Optional Unitree Go2 deployment setup
 
@@ -374,6 +376,42 @@ an additive gait reference or position-target clipping. Their frequency
 observation reads the active controller frequency used by the phase clock.
 Hardware validation of this formulation remains outstanding.
 
+Go2Height adds a per-environment `base_height_command` (0.15-0.38 m) to
+Go2Trot, observed by actor and critic and stepped by the Up/Down teleop keys.
+Its `reference_traj` centers the gait on a two-link inverse-kinematics posture
+for the commanded height instead of the fixed nominal posture, and the
+one-sided `min_base_height` reward is disabled. Tests cover command sampling,
+the posture's height in the MuJoCo model, observation scaling, reward math,
+and teleop clamping.
+
+`scripts/evaluate_go2height.py` is its fixed-schedule tracking evaluation:
+
+```bash
+uv run --frozen scripts/evaluate_go2height.py --load_run RUN --checkpoint 500 \
+  --original_cfg [--replicas 8] [--check]
+```
+
+On MuJoCo CPU with deterministic actions, zero velocity and yaw commands, a
+2 Hz gait, and no pushes or domain randomization, it commands 0.38, 0.15,
+0.38, 0.15, and 0.38 m for 4 s each and never resets the robot; a base contact
+is recorded as a failure. It writes a per-step CSV, a JSON report with
+provenance, and a PDF under `logs/go2height_eval/`, outside the run directory,
+because checkpoint selection treats any run-directory entry containing "model"
+as a checkpoint. `--check` fails unless every replica reaches both targets
+(steady-state RMSE at most 2 cm over each segment's last 2 s), completes all
+four transitions, and stays below 20 degrees of tilt. Metric definitions have
+synthetic tests; they do not establish hardware behavior.
+
+The first 500-iteration baseline (seed 42) passes this check for eight initial
+gait phases, with two limitations. Its steady stance at the 0.38 m command is
+about 2 cm low. There, the gait reference's stance extension exceeds the calf
+limit, and MuJoCo's soft joint limits at the 50 Hz simulation let the stance
+calves pass their URDF extension limit by about 0.12 rad. At the 0.15 m
+command it crouches by abducting the front hips, and the diagonal trot
+degrades to mostly three-foot support. With the training PD gains, PD targets
+alone sag even the nominal posture to about 0.20 m, so the policy's offsets
+carry the body at every height. Deployability is unvalidated.
+
 The earlier additive-reference tuning checkpoint is provisional: reduced
 residual action scales,
 revised action-rate and yaw-tracking rewards, and revised command sampling
@@ -435,6 +473,7 @@ uv run --frozen scripts/train.py [OPTIONS]
 | `mini_cheetah_osc` | Mini Cheetah (oscillator) | Floating-base | 12 |
 | `go2` | Unitree Go2 | Floating-base | 12 |
 | `go2trot` | Unitree Go2 (trot based on clock) | Floating-base | 12 |
+| `go2height` | Go2Trot with commanded base height | Floating-base | 12 |
 | `humanoid` | MIT Humanoid | Floating-base | 30 |
 | `humanoid_running` | Humanoid (running) | Floating-base | 30 |
 
