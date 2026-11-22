@@ -54,7 +54,8 @@ def test_both_policies_are_registered_with_matching_critics():
     c_cfg = task_registry.train_cfgs["go2rhythm"]
     b_cfg = task_registry.train_cfgs["go2rhythm_reactive"]
     assert c_cfg.critic.obs == b_cfg.critic.obs
-    assert "base_height_command" not in c_cfg.actor.obs
+    assert "height_target_offset" in b_cfg.actor.obs
+    assert "height_target_offset" not in c_cfg.actor.obs
     assert "squat_phase_obs" not in b_cfg.actor.obs
 
 
@@ -68,10 +69,15 @@ def test_actor_observation_sizes(task):
 
 def test_reference_is_a_cosine_inside_the_height_band(task):
     low, high = Go2RhythmCfg.commands.squat_height_band
+    nominal = Go2RhythmCfg.commands.squat_nominal_center
     for _ in range(3):
         torch.testing.assert_close(task.base_height_command, _reference(task))
         command = task.base_height_command
         assert torch.all((command >= low - 1e-6) & (command <= high + 1e-6))
+        torch.testing.assert_close(task.height_target_offset, command - nominal)
+        torch.testing.assert_close(
+            task.squat_center_offset, task.squat_center - nominal
+        )
         task.step()
     assert torch.all(task.commands == 0.0)
 
@@ -108,5 +114,5 @@ def test_stance_rewards_have_expected_shape_and_sign(task):
     contact = task._reward_stance_contact()
     slip = task._reward_foot_slip()
     assert contact.shape == slip.shape == (NUM_ENVS,)
-    assert torch.all((contact >= 0) & (contact <= 1))
+    assert torch.all((contact == 0) | (contact == 1))  # all four feet, or nothing
     assert torch.all(slip <= 0)

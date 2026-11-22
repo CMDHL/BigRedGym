@@ -23,7 +23,12 @@ class Go2Rhythm(Go2Height):
         self.squat_phase_obs = torch.zeros(self.num_envs, 2, device=self.device)
         self.squat_freq = torch.ones(shape, device=self.device)
         self.squat_amp = torch.zeros(shape, device=self.device)
-        self.squat_center = torch.full(shape, 0.27, device=self.device)
+        nominal = self.cfg.commands.squat_nominal_center
+        self.squat_center = torch.full(shape, nominal, device=self.device)
+        # Offsets from the nominal center, so small height changes are salient
+        # observations after scaling (absolute heights vary only ~10 %).
+        self.squat_center_offset = torch.zeros(shape, device=self.device)
+        self.height_target_offset = torch.zeros(shape, device=self.device)
         self._squat_freqs = torch.tensor(
             self.cfg.commands.squat_freqs, dtype=torch.float, device=self.device
         )
@@ -65,6 +70,9 @@ class Go2Rhythm(Go2Height):
         self.base_height_command[:] = self.squat_center - self.squat_amp * torch.cos(
             self.squat_phase
         )
+        nominal = self.cfg.commands.squat_nominal_center
+        self.squat_center_offset[:] = self.squat_center - nominal
+        self.height_target_offset[:] = self.base_height_command - nominal
 
     def _reset_idx(self, reset_mask):
         super()._reset_idx(reset_mask)
@@ -98,8 +106,12 @@ class Go2Rhythm(Go2Height):
         return loads > self.cfg.reward_settings.foot_contact_threshold
 
     def _reward_stance_contact(self):
-        """Fraction of loaded feet: a stationary squat keeps all four down."""
-        return self._foot_contact().float().mean(dim=1)
+        """1 only while all four feet carry load: a stationary squat never lifts.
+
+        All-or-nothing, so briefly lifting a pair of feet costs the full reward
+        rather than half of it.
+        """
+        return self._foot_contact().all(dim=1).float()
 
     def _reward_foot_slip(self):
         """Penalize the squared horizontal speed [m^2/s^2] of loaded feet."""
