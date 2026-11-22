@@ -1,4 +1,4 @@
-from gym.envs.go2.go2height_config import Go2HeightCfg, Go2HeightRunnerCfg
+from gym.envs.go2.go2height_config import GO2_LEGS, Go2HeightCfg, Go2HeightRunnerCfg
 
 # Proprioception shared by every rhythm policy; available on the robot.
 PROPRIOCEPTION = [
@@ -48,8 +48,17 @@ class Go2RhythmCfg(Go2HeightCfg):
         # Prototype without pushes; random-phase pushes come with gate G3.
         toggle = False
 
+    class asset(Go2HeightCfg.asset):
+        class robot_layout(Go2HeightCfg.asset.robot_layout):
+            # Thigh links locate the thigh joints for the foot-placement reward.
+            body_groups = {
+                "feet": [f"{leg}_foot" for leg in GO2_LEGS],
+                "thighs": [f"{leg}_thigh" for leg in GO2_LEGS],
+            }
+
     class reward_settings(Go2HeightCfg.reward_settings):
         foot_contact_threshold = 5.0  # [N] vertical load for a foot in contact
+        foot_placement_sigma = 0.1  # [m] foot offset scale in foot_placement
         # dof_vel_limits penalizes speeds above this fraction of the URDF limit,
         # below the 0.8 safety gate. stance_v1 peaked at 0.87-0.91 on the calves.
         soft_dof_vel_limit = 0.7
@@ -87,6 +96,9 @@ class Go2RhythmRunnerCfg(Go2HeightRunnerCfg):
                 stance_contact = 3.0
                 foot_slip = 1.0
                 dof_vel_limits = 5.0
+                # stance_v2 settled into a wide stance (front feet ~0.2 m ahead
+                # of the thigh joints) that capped its height and amplitude.
+                foot_placement = 2.0
 
     class runner(Go2HeightRunnerCfg.runner):
         experiment_name = "go2rhythm"

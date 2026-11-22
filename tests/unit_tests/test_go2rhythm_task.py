@@ -116,3 +116,10 @@ def test_stance_rewards_have_expected_shape_and_sign(task):
     assert contact.shape == slip.shape == (NUM_ENVS,)
     assert torch.all((contact == 0) | (contact == 1))  # all four feet, or nothing
     assert torch.all(slip <= 0)
+
+
+def test_foot_placement_is_high_in_the_nominal_posture(task):
+    # The reset spawns the nominal posture, whose feet sit at the IK offset.
+    placement = task._reward_foot_placement()
+    assert placement.shape == (NUM_ENVS,)
+    assert torch.all((placement > 0.8) & (placement <= 1.0))

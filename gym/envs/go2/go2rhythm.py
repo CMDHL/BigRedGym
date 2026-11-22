@@ -1,6 +1,7 @@
 import torch
 
 from gym.utils.sampling import masked_update, torch_rand_float
+from gym.utils.torch_quat import quat_rotate_inverse
 
 from gym.envs.go2.go2height import Go2Height
 
@@ -31,6 +32,11 @@ class Go2Rhythm(Go2Height):
         self.height_target_offset = torch.zeros(shape, device=self.device)
         self._squat_freqs = torch.tensor(
             self.cfg.commands.squat_freqs, dtype=torch.float, device=self.device
+        )
+        self._thigh_bodies = torch.tensor(
+            self.robot_layout.body_group_indices("thighs"),
+            dtype=torch.long,
+            device=self.device,
         )
 
     def _amp_cap(self, freq):
@@ -112,6 +118,22 @@ class Go2Rhythm(Go2Height):
         rather than half of it.
         """
         return self._foot_contact().all(dim=1).float()
+
+    def _reward_foot_placement(self):
+        """Feet under their thigh joints, at the IK posture's fore-aft offset.
+
+        Measured in the base frame; 1 at the nominal placement, falling off
+        over foot_placement_sigma.
+        """
+        rel = (
+            self._rigid_body_pos[:, self.feet_indices]
+            - self._rigid_body_pos[:, self._thigh_bodies]
+        )
+        quat = self.base_quat.unsqueeze(1).expand(-1, rel.shape[1], -1)
+        rel = quat_rotate_inverse(quat, rel)
+        err_sq = (rel[..., 0] - self._nominal_foot_x).square() + rel[..., 1].square()
+        sigma = self.cfg.reward_settings.foot_placement_sigma
+        return torch.exp(-err_sq / sigma**2).mean(dim=1)
 
     def _reward_foot_slip(self):
         """Penalize the squared horizontal speed [m^2/s^2] of loaded feet."""
