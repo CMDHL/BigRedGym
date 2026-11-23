@@ -123,3 +123,23 @@ def test_foot_placement_is_high_in_the_nominal_posture(task):
     placement = task._reward_foot_placement()
     assert placement.shape == (NUM_ENVS,)
     assert torch.all((placement > 0.8) & (placement <= 1.0))
+
+
+def test_foot_placement_keeps_a_slope_far_from_nominal(task):
+    # The reset base is level and unrotated, so world x is base x.
+    nominal = task._rigid_body_pos.clone()
+    values = []
+    for shift in (0.2, 0.3, 0.4):
+        task._rigid_body_pos[:] = nominal
+        task._rigid_body_pos[:, task.feet_indices, 0] += shift
+        values.append(task._reward_foot_placement())
+    task._rigid_body_pos[:] = nominal
+    assert torch.all(values[0] > values[1]) and torch.all(values[1] > values[2])
+    assert torch.all(values[2] < 0)
+
+
+def test_reset_spawns_with_the_feet_on_the_ground(task):
+    foot_z = task._rigid_body_pos[:, task.feet_indices, 2]
+    radius = Go2RhythmCfg.reward_settings.foot_radius
+    assert torch.all(foot_z < radius + 0.01)
+    assert torch.all(foot_z > radius - 0.01)

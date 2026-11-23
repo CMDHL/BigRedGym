@@ -39,6 +39,13 @@ class Go2RhythmCfg(Go2HeightCfg):
         class ranges(Go2HeightCfg.commands.ranges):
             pass
 
+    class init_state(Go2HeightCfg.init_state):
+        # Spawn standing: the nominal posture puts the base at 0.340 m. From
+        # Go2Cfg's 0.40 m the robot fell for 0.15 s, and stance_v3 swung its
+        # front feet forward in the air, then kept them ~0.26 m ahead of the
+        # nominal placement for the whole episode.
+        pos = [0.0, 0.0, 0.345]
+
     class control(Go2HeightCfg.control):
         # No stepping: the gait reference is zero, so reference_traj tracks the
         # commanded-height IK posture with all four feet planted.
@@ -57,6 +64,9 @@ class Go2RhythmCfg(Go2HeightCfg):
             }
 
     class reward_settings(Go2HeightCfg.reward_settings):
+        # Go2Height's 0.1 m suits 0.15-0.38 m height commands, but for 2-6 cm
+        # squats a 1 cm error cost only 6 % of the tracking reward.
+        base_height_tracking_scale = 0.03  # [m]
         foot_contact_threshold = 5.0  # [N] vertical load for a foot in contact
         foot_placement_sigma = 0.1  # [m] foot offset scale in foot_placement
         # dof_vel_limits penalizes speeds above this fraction of the URDF limit,

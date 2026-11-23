@@ -123,7 +123,8 @@ class Go2Rhythm(Go2Height):
         """Feet under their thigh joints, at the IK posture's fore-aft offset.
 
         Measured in the base frame; 1 at the nominal placement, falling off
-        over foot_placement_sigma.
+        over foot_placement_sigma. The linear term keeps a slope far away:
+        stance_v3's front feet sat 0.26 m off, where the Gaussian is flat.
         """
         rel = (
             self._rigid_body_pos[:, self.feet_indices]
@@ -133,7 +134,8 @@ class Go2Rhythm(Go2Height):
         rel = quat_rotate_inverse(quat, rel)
         err_sq = (rel[..., 0] - self._nominal_foot_x).square() + rel[..., 1].square()
         sigma = self.cfg.reward_settings.foot_placement_sigma
-        return torch.exp(-err_sq / sigma**2).mean(dim=1)
+        error = err_sq.sqrt() / sigma
+        return (torch.exp(-error.square()) - 0.2 * error).mean(dim=1)
 
     def _reward_foot_slip(self):
         """Penalize the squared horizontal speed [m^2/s^2] of loaded feet."""
