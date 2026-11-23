@@ -40,11 +40,21 @@ class Go2RhythmCfg(Go2HeightCfg):
             pass
 
     class init_state(Go2HeightCfg.init_state):
-        # Spawn standing: the nominal posture puts the base at 0.340 m. From
-        # Go2Cfg's 0.40 m the robot fell for 0.15 s, and stance_v3 swung its
-        # front feet forward in the air, then kept them ~0.26 m ahead of the
-        # nominal placement for the whole episode.
-        pos = [0.0, 0.0, 0.345]
+        # Feet under the thigh joints at the 0.27 m squat center (two-link IK),
+        # so the COM sits over the middle of the support polygon. Go2Trot's
+        # posture keeps every foot 9 cm behind its thigh joint: the COM was
+        # 8.5 cm ahead of the support center and the front legs carried 72 % of
+        # the weight, so stance_v1-v4 pushed their front feet ~0.2 m forward to
+        # keep the rear feet loaded. Policy actions are offsets from this
+        # posture, and foot_placement and reference_traj use its foot offset.
+        default_joint_angles = {
+            "hip_joint": 0.0,
+            "thigh_joint": 0.9494,
+            "calf_joint": -1.8988,
+        }
+        # Spawn standing (posture height + 5 mm). From Go2Cfg's 0.40 m the robot
+        # fell for 0.15 s and stance_v3 swung its front feet forward in the air.
+        pos = [0.0, 0.0, 0.275]
 
     class control(Go2HeightCfg.control):
         # No stepping: the gait reference is zero, so reference_traj tracks the

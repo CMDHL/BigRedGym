@@ -143,3 +143,12 @@ def test_reset_spawns_with_the_feet_on_the_ground(task):
     radius = Go2RhythmCfg.reward_settings.foot_radius
     assert torch.all(foot_z < radius + 0.01)
     assert torch.all(foot_z > radius - 0.01)
+
+
+def test_default_stance_puts_the_feet_under_the_thighs_around_the_com(task):
+    feet_x = task._rigid_body_pos[:, task.feet_indices, 0]
+    thigh_x = task._rigid_body_pos[:, task._thigh_bodies, 0]
+    torch.testing.assert_close(feet_x, thigh_x, atol=0.01, rtol=0.0)
+    com_x = float(task._backend._datas[0].subtree_com[1][0])
+    support_center = float(feet_x[0].mean())
+    assert abs(com_x - support_center) < 0.02
