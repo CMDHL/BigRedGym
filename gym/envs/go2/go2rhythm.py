@@ -111,6 +111,16 @@ class Go2Rhythm(Go2Height):
         loads = self.contact_forces[:, self.feet_indices, 2]
         return loads > self.cfg.reward_settings.foot_contact_threshold
 
+    def _reward_orientation(self):
+        """Level base: 2 when flat, each tilt component normalized by orientation_scale.
+
+        Go2Trot's exp(-g^2 / 0.25) cost only 6 % at a 7 deg pitch, which
+        stance_v5 kept. The linear term keeps a slope at large tilts.
+        """
+        scale = self.cfg.reward_settings.orientation_scale
+        error = self.projected_gravity[:, :2] / scale
+        return (torch.exp(-error.square()) - 0.2 * error.abs()).sum(dim=1)
+
     def _reward_stance_contact(self):
         """1 only while all four feet carry load: a stationary squat never lifts.
 

@@ -138,6 +138,21 @@ def test_foot_placement_keeps_a_slope_far_from_nominal(task):
     assert torch.all(values[2] < 0)
 
 
+def test_orientation_reward_penalizes_a_few_degrees_of_tilt(task):
+    flat = task._reward_orientation()
+    torch.testing.assert_close(flat, torch.full_like(flat, 2.0), atol=1e-3, rtol=0)
+    level = task.projected_gravity.clone()
+    values = []
+    for deg in (3.0, 7.0, 15.0):
+        rad = math.radians(deg)
+        task.projected_gravity[:] = torch.tensor([math.sin(rad), 0.0, -math.cos(rad)])
+        values.append(task._reward_orientation())
+    task.projected_gravity[:] = level
+    assert torch.all(values[0] > 1.7)  # small tilts stay cheap
+    assert torch.all(values[1] < 1.2)  # stance_v5's 7 deg pitch costs over 40 %
+    assert torch.all(values[2] < values[1])
+
+
 def test_reset_spawns_with_the_feet_on_the_ground(task):
     foot_z = task._rigid_body_pos[:, task.feet_indices, 2]
     radius = Go2RhythmCfg.reward_settings.foot_radius

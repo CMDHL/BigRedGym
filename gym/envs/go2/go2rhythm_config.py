@@ -79,6 +79,10 @@ class Go2RhythmCfg(Go2HeightCfg):
         base_height_tracking_scale = 0.03  # [m]
         foot_contact_threshold = 5.0  # [N] vertical load for a foot in contact
         foot_placement_sigma = 0.1  # [m] foot offset scale in foot_placement
+        # Projected-gravity tilt component (sin 6.9 deg) at which its orientation
+        # term falls from 1 to 0.17. stance_v5 pitched 5-7 deg statically and
+        # tilted up to 15 deg under DR after foot slips.
+        orientation_scale = 0.12
         # dof_vel_limits penalizes speeds above this fraction of the URDF limit,
         # below the 0.8 safety gate. stance_v1 peaked at 0.87-0.91 on the calves.
         soft_dof_vel_limit = 0.7
