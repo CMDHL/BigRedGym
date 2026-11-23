@@ -436,6 +436,46 @@ calibration failed its learning threshold; its removal supplies no passing
 learning-quality evidence. Historical reports were generated, ignored artifacts
 and are not guaranteed to exist in a checkout.
 
+### Go2Rhythm fixed-tempo evaluation
+
+This command runs the rule-based standing squat on MuJoCo CPU without a checkpoint.
+
+```bash
+uv run --frozen scripts/evaluate_go2rhythm.py --controller ik-pd \
+  --freqs 0.75,1.0,1.25 --amps 0.02,0.04,0.06 --output logs/ik-pd.json
+```
+
+The baseline tracks standing IK targets with the task's joint PD gains. It uses
+the gravity projection to level the stance and estimates static support torques
+from the nominal robot geometry and masses. It shares the beat schedule,
+physics, and JSON metrics with PPO. Give the baseline the same `--task` and
+`--load_run RUN` as the PPO evaluation to use the run's saved environment config.
+
+For B' use `--task go2rhythm_reactive --load_run RUN` with the chosen
+`--checkpoint` and `--advance_s` for the reactive or time-advanced variant.
+For C use `--task go2rhythm --load_run RUN` with its chosen `--checkpoint`.
+Keep `--freqs`, `--amps`, `--seconds`, `--seed`, `--replicas`, and `--dr`
+matched across reports. The timing metrics use the original beat schedule
+even when `--advance_s` advances a controller's input.
+
+With the default 16 s steady segment, the v1 timing filter reports more than
+30 ms of squat-bottom timing variation at 0.4, 0.5, and 0.625 Hz even for an
+ideal sampled sinusoid. Low-frequency pass rates depend on the scored window.
+
+### Go2Rhythm tempo-switch recording
+
+The recorder uses the current IK/PD controller, with a 4 cm command and a
+beat-aligned switch from 60 to 90 BPM at 10 s. It writes an MP4 with a
+metronome and measured height, tilt, and foot contacts, plus a JSON report
+under `logs/go2rhythm_eval/ik-pd/video/`.
+
+```bash
+uv run --frozen --with imageio-ffmpeg python -m scripts.render_go2rhythm_video
+```
+
+Pass `--load_run RUN` and optionally `--checkpoint N` to make the same
+recording with Policy C. `--output PATH.mp4` selects the destination.
+
 ## Notes
 
 **NaN rewards at startup:** reward logging averages over completed episodes.

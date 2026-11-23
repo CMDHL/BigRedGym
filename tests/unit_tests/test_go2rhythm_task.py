@@ -1,6 +1,8 @@
 """Go2Rhythm: periodic height reference, tempo switches, stance rewards, obs."""
 
+import json
 import math
+import sys
 
 import pytest
 import torch
@@ -13,6 +15,7 @@ from gym.envs.go2.go2rhythm_config import (
     Go2RhythmRunnerCfg,
 )
 from gym.utils.task_registry import select_backend, task_registry
+from scripts import evaluate_go2rhythm
 
 NUM_ENVS = 8
 
@@ -123,3 +126,61 @@ def test_foot_placement_is_high_in_the_nominal_posture(task):
     placement = task._reward_foot_placement()
     assert placement.shape == (NUM_ENVS,)
     assert torch.all((placement > 0.8) & (placement <= 1.0))
+
+
+def test_ik_pd_sets_actuated_targets_relative_to_default_pose(task):
+    low, high = task.command_ranges["base_height"]
+    task.base_height_command[:, 0] = torch.linspace(low - 0.1, high + 0.1, NUM_ENVS)
+    task.projected_gravity[:, :2] = 0.0
+    task.dof_vel_target.fill_(1.0)
+    controller = evaluate_go2rhythm.StandingIkPd(task)
+    controller.set_targets()
+
+    default = task.default_dof_pos.index_select(1, task.actuated_dof_indices)
+    expected = task._leg_posture(task.base_height_command.clamp(low, high))
+    torch.testing.assert_close(task.dof_pos_target + default, expected)
+    assert torch.count_nonzero(task.dof_vel_target) == 0
+    assert torch.all(task.tau_ff[:, task._calf_actuators] > 0.0)
+
+    task.base_height_command[:] = 0.27
+    task.projected_gravity[:, 0] = 0.05  # Nose-down tilt requires front extension.
+    controller.set_targets()
+    calf_angles = task.dof_pos_target + default
+    front = [task.actuated_dof_names.index(f"F{side}_calf_joint") for side in "LR"]
+    rear = [task.actuated_dof_names.index(f"R{side}_calf_joint") for side in "LR"]
+    assert torch.all(calf_angles[:, front] > calf_angles[:, rear])
+
+
+def test_checkpoint_free_evaluation_uses_shared_metrics(monkeypatch, tmp_path):
+    output = tmp_path / "ik-pd.json"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "evaluate_go2rhythm.py",
+            "--controller",
+            "ik-pd",
+            "--freqs",
+            "0.75",
+            "--amps",
+            "0.02",
+            "--seconds",
+            "16",
+            "--output",
+            str(output),
+        ],
+    )
+    evaluate_go2rhythm.main()
+
+    report = json.loads(output.read_text())
+    assert report["protocol"] == evaluate_go2rhythm.PROTOCOL
+    assert report["controller"] == "ik-pd"
+    assert report["checkpoint"] is None
+    assert report["checkpoint_sha256"] is None
+    [result] = report["results"]
+    assert result["n_beats"] >= 2
+    assert result["survived"]
+    assert 0.8 <= result["gain"] <= 1.2
+    assert result["sync_pass"]
+    assert result["safety_pass"]
+    assert result["frac_steps_all_feet_down"] > 0.95
