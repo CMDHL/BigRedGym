@@ -161,7 +161,7 @@ def draw_metrics(draw, row, j, y0):
         timing = (
             f"{timing:+.0f} ± {m['async_sd_ms']:.0f} ms"
             if timing is not None
-            else "Timing unavailable"
+            else "Timing N/A"
         )
         lines = [
             f"Gain {m['gain']:.2f}   ·   {timing}",
@@ -180,7 +180,7 @@ def draw_metrics(draw, row, j, y0):
         ]
     lines += [
         f"Tilt {row['tilt'][j]:.1f}°   ·   {row['feet'][j]} feet loaded",
-        f"Load {row['fz'][j]:.2f}× body weight",
+        f"Load {row['fz'][j]:.2f}×  ·  min {m['min_foot_force_over_weight']:.2f}× BW",
     ]
     for k, line in enumerate(lines):
         draw.text(

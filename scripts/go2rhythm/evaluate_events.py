@@ -62,12 +62,13 @@ class Scenario:
     def apply_push(self, env, step):
         if self.kind != "push":
             return
-        idx = np.flatnonzero(self.event_steps == step)
-        if len(idx):
-            env.root_states[idx, 7:9] += torch.as_tensor(
-                self.delta_xy[idx], dtype=torch.float
+        selected = self.event_steps == step
+        if selected.any():
+            mask = torch.as_tensor(selected)
+            env.root_states[mask, 7:9] += torch.as_tensor(
+                self.delta_xy[selected], dtype=torch.float
             )
-            env._backend.set_all_root_states()
+            env._backend.reset_state(mask)
 
     def beats(self, end):
         if self.kind == "stop":

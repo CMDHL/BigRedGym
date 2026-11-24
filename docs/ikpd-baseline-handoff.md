@@ -2,10 +2,10 @@
 
 ## Proposal v13 campaign
 
-The [experiment plan](rhythm_squatting_proposal_v13.md) defines
-the grids, hypotheses, and readiness gates. The
-[feasibility assessment](rhythm_synchronized_motion_feasibility.md) documents the
-preliminary gait-enabled Go2Height probe and the corresponding setup choices.
+Proposal v13 defines the grids, hypotheses, and readiness gates. The
+feasibility assessment documents the preliminary gait-enabled Go2Height
+probe and setup choices. [Proposal v13](rhythm_squatting_proposal_v13.md),
+[feasibility assessment](rhythm_synchronized_motion_feasibility.md).
 
 ### Controller and checkpoint inventory
 
@@ -32,6 +32,9 @@ reference. Within each matched batch, comparison checks verify the recorded
 reset, friction, link masses, PD gains, rates, seed and replica. B0 versus the
 stance arms compares the complete controller systems at a common reference,
 with their respective saved starting postures and gait inputs.
+Joint passes use the fixed-tempo protocol’s safety gates, including the
+total foot-load floor. The reports also give loaded-foot fraction and slip
+for assessing how closely the gait-enabled baseline resembles planted stance.
 
 B0’s advance is the rounded average v2 bottom lag at 4 cm on the five v13
 training tempos, over those two gait phases. The mean was 131.0 ms. B′+adv
@@ -40,12 +43,100 @@ was 6.1 ms and all five nominal cells passed. Its earlier safe randomized
 miss failed the gain floor. A therefore used its existing zero-advance
 controller in the campaign.
 
+### Findings
+
+- **B0 and calibration.** At 4 cm on the nominal calibration tempos, the
+  average bottom error changed from +131.0 ms to +6.4 ms with advance.
+  On the four held-out interpolation tempos, the averages were +131.8 ms
+  over six valid traces and +5.4 ms over eight valid traces, respectively.
+  Across all 72 nominal core trials, B0 passed v2 sync and safety on 0
+  trials and B0+adv on 11. The frozen gait’s contact, joint-speed and
+  tracking limits still restrict its use as a planted-stance baseline.
+- **A advance.** A's near-zero nominal lag and the expanded DR diagnostics
+  support retaining the existing zero-advance controller. At 2 and 4 cm,
+  the safe randomized core trials that missed v2 synchronization fell below
+  0.8 gain. The randomized push and return-to-stand checks expose stability
+  and tracking limitations under changed dynamics.
+- **H1 at 4 cm.** On v2 scores, C and B′+adv both reached a contiguous
+  observed cutoff of 2.00 Hz with at least 60 randomized trials at each
+  frequency. Both passed all trials through 1.25 Hz. The largest absolute
+  per-frequency mean timing difference in that range was 6.6 ms. At 2.25 Hz,
+  C passed 23/60 and B′+adv 13/60. The paired difference was +16.7 percentage
+  points with a 95% bootstrap interval of −1.7 to +33.3 points. Every trial
+  at 2.25 Hz passed synchronization. Every joint-pass failure in this cell
+  crossed the 0.30 body-weight foot-load floor. The observed cutoff
+  difference was 0 Hz, below H1’s 0.25 Hz prediction.
+- **H2, nominal.** The 0.05 Hz extension moved the 2 cm contiguous limits
+  to 2.20 Hz for A, 2.05 Hz for B′ and B′+adv, and 2.45 Hz for C. Across 2,
+  4 and 6 cm, the nominal log–log slopes were −0.18 for A, −0.13 for B′ and
+  B′+adv, and −0.30 for C. C’s `κ` values at those three limits were 0.48,
+  0.64 and 0.74. The first 2 cm misses for A, B′+adv and C were from gain
+  (0.7996, 1.2008, and 1.2048 respectively) while safety cleared. Contact
+  and joint loads help explain the higher-amplitude thresholds.
+- **H2, randomized.** The contiguous v2 cutoffs at 2, 4, and 6 cm
+  were 2.40, 2.00, and 1.50 Hz for C and 2.10, 2.00, and 1.50 Hz for
+  B′+adv. C’s log–log slope was −0.41 (95% trial bootstrap −0.47 to −0.33),
+  and its `κ` values were 0.46, 0.64, and 0.54. B′+adv’s slope was −0.28
+  (−0.30 to −0.28) with `κ` of 0.35, 0.64, and 0.54. The C point
+  estimate falls in the proposed slope range. B′+adv responds more
+  weakly to amplitude. Grid intervals and the within-checkpoint
+  bootstrap are in `h2_slopes.csv`.
+- **Perturbations.** At 3 cm and 1 Hz, safe re-lock within two cycles after
+  a 0.25 m/s push was 6/8 for A, 0/8 for B0, 3/8 for B0+adv and 8/8 for
+  each stance PPO arm. The separate return-to-stand and ±20% switch
+  results are in `events.csv`.
+- **Exploratory 7 cm.** The evaluator drove 0.20–0.34 m targets within the
+  saved IK range and outside the v6 training squat band. A and the three
+  stance PPO arms passed the five nominal cells from 0.5 through 1.5 Hz.
+  The frozen gait pair recorded zero joint passes in 14 nominal trials each.
+
+### Readiness and remaining checkpoints
+
+| Simulation panel | Coverage |
+| --- | --- |
+| Nominal steady state | All six arms at the 36 v13 cells and 23 extra low-amplitude frequencies through 3.25 Hz. One stance trial or two frozen gait-clock phases per cell. |
+| Randomized steady state | C and B′+adv have 60 trials per core cell, plus up to three archived draws. All six arms have a five-draw matched panel across the core and the 2 cm extension. |
+| Randomized 2 cm boundary | C and B′+adv have 60 trials each at the eight extra frequencies from 2.05 to 2.45 Hz. The other extra frequencies have five trials each. |
+| Perturbations | 196 trials across the nominal and randomized switch, preview, push and return-to-stand panels. |
+| Videos | Five verified stacked comparisons in `logs/go2rhythm_media/proposal_v13`. |
+
+The secondary arms and the upper portion of the extended 2 cm grid still
+have fewer than 60 randomized trials per cell. The 7 cm runs are nominal
+exploratory results. The old nominal stance reports have timing and safety
+scores, and the new archives additionally include joint target smoothness.
+The analysis contains 8,074 paired-protocol steady-state rows, including
+the archived runs and the smaller matched batches retained for direct
+comparisons. Cell aggregates count a same-seed batch only once.
+
+Formal `f*(A)` and between-training-seed uncertainty still require two more
+training seeds each for B′ and C. A finite 60-trial sample also has
+substantial uncertainty near the target. For example, 60/60 has a
+two-sided Wilson 95% lower bound of 93.98%. Use the cell counts and
+intervals alongside the observed cutoffs.
+
+The v6 evaluation uses 50 Hz control and physics, PD gains 20/0.5 and
+unfiltered targets. The current deployment entry point defaults to
+Go2Trot at 100 Hz with 30/2 gains, EMA `α=0.1` and gait observations.
+G0 needs a matched rhythm deployment configuration and G4 needs an
+end-to-end observation/action parity check for that configuration.
+The G1/G2 cell counts and G3 scenarios are simulator screens at the saved
+settings. C and B′+adv passed the joint v2 gate in 60/60 trials per
+readiness cell at both 2 and 3 cm and all three frequencies. This
+includes the held-out 1.25 Hz cells. The derivative anticipation,
+C without tempo/amplitude, and
+narrow/broad tempo ablations require their own checkpoints. Motion-phase
+feedback requires an implemented controller. The teammate’s music demo
+PLL estimates audio beat phase. H0–H4 remain
+pending supervised hardware access and staff approval.
+
 ### Reproduce or extend
 
-Set up the checkout with [the MuJoCo guide](../genAI_skills/README_MUJOCO.md)
-and extract the two relevant private release archives from the repository
-root. For the shipped runs, the campaign defaults to the paths in the table.
-Its output stays under [logs/go2rhythm_eval/proposal_v13](../logs/go2rhythm_eval/proposal_v13).
+Set up MuJoCo and extract the two private release archives from the
+repository root. For the shipped runs, the campaign defaults to the paths
+in the table, with output under `logs/go2rhythm_eval/proposal_v13`.
+[MuJoCo guide](../genAI_skills/README_MUJOCO.md),
+[Go2Height release](https://github.com/HuaijinPeter/BigRedGym/releases/tag/go2height-height_v1),
+[stance v6 release](https://github.com/HuaijinPeter/BigRedGym/releases/tag/go2rhythm-stance_v6).
 
 The five-tempo B0 calibration can run separately. Its trial conditions
 are reused for the matched B0+adv calibration comparison.
@@ -62,7 +153,10 @@ uv run --frozen python -m scripts.go2rhythm.run_proposal nominal
 uv run --frozen python -m scripts.go2rhythm.run_proposal dr-core --only C Bprime_adv
 uv run --frozen python -m scripts.go2rhythm.run_proposal dr-core --rounds 1 --replicas 5
 uv run --frozen python -m scripts.go2rhythm.run_proposal dr-fine --rounds 1 --replicas 5
+uv run --frozen python -m scripts.go2rhythm.run_proposal dr-fine --only C Bprime_adv \
+  --freqs 2.05 2.1 2.15 2.2 2.3 2.35 2.4 2.45 --seed-start 6100 --rounds 5 --replicas 11
 uv run --frozen python -m scripts.go2rhythm.run_proposal dr-gate --rounds 1 --replicas 10
+uv run --frozen python -m scripts.go2rhythm.run_proposal dr-gate --only C Bprime_adv
 uv run --frozen python -m scripts.go2rhythm.analyze_proposal
 ```
 
@@ -116,6 +210,15 @@ uv run --frozen --with imageio-ffmpeg python -m scripts.go2rhythm.render_compari
 The renderer also accepts event traces saved with `--record-pose` and
 `--clips` for synchronized metronome videos with their embedded overlays. Each
 comparison has a JSON source manifest. Videos and generated data stay local.
+The three-controller 60→90 BPM stack uses the existing A recording and
+the teammate’s released C clip. The six-controller stacks show 0.875 and
+2.25 Hz at 4 cm, a nominal +20% tempo switch, and the first randomized
+push draw at 3 cm. All five videos decoded, and the shared AAC clicks
+matched the scheduled beats within 5 ms.
+
+Ruff and all 89 focused rhythm tests passed. The full unit gate on Windows
+had 320 passes and one existing assertion that expects forward slashes in
+a VSim mesh path. The colocated gym and learning suites passed.
 
 ## Previous v6 evaluation handoff
 

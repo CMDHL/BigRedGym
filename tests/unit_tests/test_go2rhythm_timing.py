@@ -1,9 +1,15 @@
 """Fixed-tempo timing regressions independent of physics."""
 
+import json
+import sys
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
+import torch
 
 from scripts import evaluate_go2rhythm as rhythm
+from scripts.go2rhythm.evaluate_events import SWITCH_S, Scenario
 
 
 def trace_for(freq, dt, seconds, shift=0.0, amp=0.02):
@@ -68,3 +74,64 @@ def test_v2_keeps_beat_to_beat_variation():
     assert row["phase_metrics_valid"]
     assert row["async_sd_ms"] > 30
     assert not row["sync_pass"]
+
+
+def test_rescore_archive_writes_both_protocols(tmp_path, monkeypatch):
+    trace = trace_for(0.625, 0.02, 16)
+    metadata = {
+        "dt": 0.02,
+        "cells": [[0.625, 0.02]],
+        "trained": [],
+        "conditions": {},
+        "arguments": {"replicas": 1},
+    }
+    archive = tmp_path / "trace.npz"
+    np.savez_compressed(archive, metadata=json.dumps(metadata), **trace)
+    output = tmp_path / "metrics.json"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "evaluate_go2rhythm",
+            "--rescore",
+            str(archive),
+            "--output",
+            str(output),
+            "--protocol",
+            "both",
+        ],
+    )
+    rhythm.main()
+    v1 = json.loads(output.with_suffix(".v1.json").read_text())["results"][0]
+    v2 = json.loads(output.with_suffix(".v2.json").read_text())["results"][0]
+    assert v1["gain"] == v2["gain"]
+    assert v1["safety_pass"] == v2["safety_pass"]
+    assert not v1["sync_pass"] and v2["sync_pass"]
+
+
+@pytest.mark.parametrize("kind, changed_hz", [("up", 1.2), ("down", 0.8)])
+def test_switch_preview_changes_advanced_command_only(kind, changed_hz):
+    causal = Scenario(kind, 0.03, 1, 123, 0.02)
+    announced = Scenario(kind, 0.03, 1, 123, 0.02, announced=True)
+    before = SWITCH_S - 0.05
+    assert causal.reference(before) == announced.reference(before)
+    assert causal.reference(before, 0.1)[1] == 1.0
+    assert announced.reference(before, 0.1)[1] == changed_hz
+    assert causal.reference(SWITCH_S, 0.1) == announced.reference(SWITCH_S, 0.1)
+    t = SWITCH_S - 1e-6
+    assert causal.reference(t)[0] == pytest.approx(causal.reference(SWITCH_S)[0])
+
+
+def test_push_updates_only_the_scheduled_world():
+    scenario = Scenario("push", 0.03, 3, 5110, 0.02)
+    scenario.event_steps[:] = [400, 410, 420]
+    masks = []
+    env = SimpleNamespace(
+        root_states=torch.zeros((3, 13)),
+        _backend=SimpleNamespace(reset_state=masks.append),
+    )
+    scenario.apply_push(env, 410)
+    assert len(masks) == 1
+    assert masks[0].tolist() == [False, True, False]
+    assert not env.root_states[[0, 2]].any()
+    assert env.root_states[1, 7:9].norm() == pytest.approx(0.25)

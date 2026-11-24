@@ -11,6 +11,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.ticker import NullFormatter
 import numpy as np
 
 from scripts.go2rhythm.run_proposal import (
@@ -45,7 +46,7 @@ def evidence(folder, prior):
     for label in LABEL:
         reports = [
             (p, None)
-            for p in folder.glob(f"*/{label}/*.v2.json")
+            for p in sorted(folder.glob(f"*/{label}/*.v2.json"))
             if "_video_" not in p.name
         ]
         if label == "B0":
@@ -193,7 +194,7 @@ def aggregate(rows):
     for key, data in cells.items():
         n = len(data)
         k = sum(r["pass"] for r in data)
-        lo, hi = wilson(k, n)
+        lo, hi = wilson(k, n) if key[1] == "dr" else (None, None)
         summary[key] = {
             **dict(zip(("arm", "regime", "panel", "amp_m", "freq_hz"), key)),
             **{name: mean(r.get(name) for r in data) for name in fields},
@@ -269,6 +270,8 @@ def paired_comparisons(rows):
             n=len(data),
             a_pass=int(passed[:, 0].sum()),
             b_pass=int(passed[:, 1].sum()),
+            a_v1_pass=sum(a["v1_pass"] for a, _ in data),
+            b_v1_pass=sum(b["v1_pass"] for _, b in data),
             pass_delta=float(delta.mean()),
             discordant_pairs=int(np.count_nonzero(delta)),
             timing_n=len(timing),
@@ -358,6 +361,10 @@ def envelopes(summary, include_fine):
                 full = len(available) == len(grid)
                 rates = [s["rate"] for s in available]
                 cutoff, next_f = boundary(grid, rates) if full else (None, None)
+                v1_rates = [s["v1_k"] / s["n"] for s in available]
+                v1_cutoff, v1_next_f = (
+                    boundary(grid, v1_rates) if full else (None, None)
+                )
                 highest = max(
                     (s["freq_hz"] for s in available if s["rate"] >= THRESHOLD),
                     default=None,
@@ -373,6 +380,8 @@ def envelopes(summary, include_fine):
                     cells_at_least_60=sum(s["n"] >= 60 for s in available),
                     cutoff_hz=cutoff,
                     next_failed_hz=next_f,
+                    v1_cutoff_hz=v1_cutoff,
+                    v1_next_failed_hz=v1_next_f,
                     highest_sampled_pass_hz=highest,
                     norm_accel_at_cutoff=a * (math.tau * cutoff) ** 2 / 9.81
                     if cutoff
@@ -522,7 +531,7 @@ def plot(summary, h1, boundaries, out):
             [r["freq_hz"] for r in data],
             [r["mean_paired_async_delta_ms"] for r in data],
             ".-",
-            label=regime,
+            label="Randomized" if regime == "dr" else "Nominal",
         )
         intervals = [r for r in data if "async_delta_ms_lo" in r]
         if intervals:
@@ -557,8 +566,18 @@ def plot(summary, h1, boundaries, out):
                         marker="o",
                         linestyle=style,
                         color=COLORS[arm],
-                        label=f"{label} {regime}",
+                        label=f"{label} {'DR' if regime == 'dr' else regime}",
                     )
+                for row in data:
+                    if "cutoff_boot_lo_hz" not in row:
+                        continue
+                    cutoffs = np.array(
+                        [row["cutoff_boot_lo_hz"], row["cutoff_boot_hi_hz"]]
+                    )
+                    amp = row["amp_m"]
+                    kappa = amp * (math.tau * cutoffs) ** 2 / 9.81
+                    for ax, interval in zip(axs, (cutoffs, kappa)):
+                        ax.vlines(100 * amp, *interval, color=COLORS[arm], alpha=0.6)
     axs[0].set(xscale="log", yscale="log", ylabel="Contiguous ≥95% sample cutoff (Hz)")
     axs[0].plot(
         [2, 6],
@@ -571,6 +590,12 @@ def plot(summary, h1, boundaries, out):
     axs[1].set_ylabel("Normalized acceleration at cutoff")
     for ax in axs:
         ax.set(xlabel="Amplitude (cm)", xticks=[2, 4, 6], xticklabels=["2", "4", "6"])
+        ax.xaxis.set_minor_formatter(NullFormatter())
+    ticks = [0.4, 0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3.25]
+    lo, hi = axs[0].get_ylim()
+    ticks = [tick for tick in ticks if lo <= tick <= hi]
+    axs[0].set_yticks(ticks, [f"{tick:g}" for tick in ticks])
+    axs[0].yaxis.set_minor_formatter(NullFormatter())
     axs[0].legend(fontsize=7)
     fig.savefig(out / "h2_amplitude_scaling.png", dpi=170)
     plt.close(fig)
@@ -756,6 +781,8 @@ def event_summary(folder):
         criterion = (
             "settled_within_2cm" if r["scenario"] == "stop" else "relock_within_two"
         )
+        joint = sum(t["safety_pass"] and t[criterion] for t in data)
+        lo, hi = wilson(joint, len(data)) if r["arguments"]["dr"] else (None, None)
         out.append(
             dict(
                 arm=r["arm"],
@@ -764,7 +791,9 @@ def event_summary(folder):
                 n=len(data),
                 safe=sum(t["safety_pass"] for t in data),
                 relocked_or_settled=sum(t[criterion] for t in data),
-                joint_pass=sum(t["safety_pass"] and t[criterion] for t in data),
+                joint_pass=joint,
+                joint_wilson_lo=lo,
+                joint_wilson_hi=hi,
             )
         )
     return out

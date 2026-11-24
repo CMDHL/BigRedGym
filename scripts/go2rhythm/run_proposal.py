@@ -63,8 +63,9 @@ def comma(values):
     return ",".join(map(str, values))
 
 
-def plans(profile, arms, rounds, replicas, reused_arms, reuse_calibration):
+def plans(args, arms, reused_arms, reuse_calibration):
     """Yield (arm, panel, frequencies, amplitude, DR, seed, replicas)."""
+    profile = args.profile
     if profile == "nominal":
         for arm in arms:
             n = 2 if arms[arm]["task"] == "go2height" else 1
@@ -97,16 +98,24 @@ def plans(profile, arms, rounds, replicas, reused_arms, reuse_calibration):
         if profile == "dr-core":
             panels = (("core", CORE, amp) for amp in (0.04, 0.02, 0.06))
         elif profile == "dr-fine":
-            panels = (("fine", FINE, 0.02),)
+            panels = (("fine", args.freqs or FINE, 0.02),)
         else:
             # The 2 cm readiness frequencies are already in the core sweep.
             panels = (("gate", HARDWARE, 0.03),)
         for tag, grid, amp in panels:
             # Interleave all arms at each shard, keeping every pair's RNG inputs equal.
-            for shard, arm in itertools.product(range(rounds), arms):
+            for shard, arm in itertools.product(range(args.rounds), arms):
                 for offset in range(0, len(grid), 6):
                     freqs = grid[offset : offset + 6]
-                    yield arm, tag, freqs, amp, True, 5100 + shard, replicas
+                    yield (
+                        arm,
+                        tag,
+                        freqs,
+                        amp,
+                        True,
+                        args.seed_start + shard,
+                        args.replicas,
+                    )
 
 
 def run(job, arms, folder, redo):
@@ -129,6 +138,12 @@ def run(job, arms, folder, redo):
     ]
     if not redo and trace.exists():
         if all(path.exists() for path in completed):
+            report = json.loads(completed[-1].read_text(encoding="utf-8"))
+            expected = arms[arm] | {"freqs": comma(freqs), "dr": dr}
+            if any(report["arguments"].get(k) != v for k, v in expected.items()):
+                raise ValueError(
+                    f"Different inputs in {completed[-1]}. Use a new output folder."
+                )
             return
         args += ["--rescore", str(trace)]
     else:
@@ -177,9 +192,24 @@ def main():
     parser.add_argument(
         "--replicas", type=int, default=10, help="DR replicas per shard"
     )
+    parser.add_argument(
+        "--seed-start", type=int, default=5100, help="first DR batch seed"
+    )
+    parser.add_argument(
+        "--freqs",
+        nargs="+",
+        type=float,
+        help="subset of the extra 2 cm frequencies for dr-fine",
+    )
     parser.add_argument("--workers", type=int, default=3)
     parser.add_argument("--redo", action="store_true")
     args = parser.parse_args()
+    if args.freqs:
+        if args.profile != "dr-fine" or set(args.freqs) - set(FINE):
+            parser.error(
+                "--freqs selects extra 2 cm frequencies in the dr-fine profile"
+            )
+        args.freqs = tuple(sorted(set(args.freqs)))
     arms = (
         json.loads(args.arms.read_text(encoding="utf-8")) if args.arms else DEFAULT_ARMS
     )
@@ -198,16 +228,7 @@ def main():
             for arm, stem in V6_REPORT_NAMES.items()
             if all((prior / f"{stem}_nominal.{v}.json").exists() for v in versions)
         }
-    jobs = list(
-        plans(
-            args.profile,
-            arms,
-            args.rounds,
-            args.replicas,
-            reused_arms,
-            reuse_calibration,
-        )
-    )
+    jobs = list(plans(args, arms, reused_arms, reuse_calibration))
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
         futures = [pool.submit(run, job, arms, args.out, args.redo) for job in jobs]
         for future in futures:
