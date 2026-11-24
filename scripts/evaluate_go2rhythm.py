@@ -14,11 +14,13 @@ phase-locking R, NRMSE, and safety margins. Writes one JSON report.
 
 import argparse
 import copy
+from contextlib import contextmanager
 import hashlib
 import json
 import math
 from pathlib import Path
 import subprocess
+import tempfile
 
 import numpy as np
 import torch
@@ -26,6 +28,7 @@ import torch
 from gym import GYM_ROOT_DIR
 from gym.envs.base.domain_randomization import apply_domain_randomization_override
 from gym.envs.go2.go2rhythm import GRAVITY
+from gym.envs.go2.go2rhythm import Go2Rhythm
 from gym.utils.helpers import get_load_path, set_seed
 from gym.utils.task_registry import task_registry
 from gym.utils.torch_quat import quat_rotate_inverse
@@ -34,6 +37,7 @@ PROTOCOL = "go2rhythm-fixed-tempo-v1"
 PROTOCOL_V2 = "go2rhythm-fixed-tempo-v2"
 CENTER, STAND_S, RAMP_S, SKIP_CYCLES = 0.27, 2.0, 2.0, 2
 CONTACT_N = 5.0
+B0_GAIT_HZ = 2.0
 JOINTS = ("hip", "thigh", "calf")
 # Synchronization and simulation safety criteria from the project proposal.
 CRITERIA = {
@@ -142,8 +146,31 @@ class StandingIkPd:
         )
 
 
+def set_reference(env, phase, freq, amp):
+    env.commands.zero_()
+    phase = torch.as_tensor(phase % math.tau, dtype=torch.float)
+    amp = torch.as_tensor(amp, dtype=torch.float)
+    if not isinstance(env, Go2Rhythm):
+        env.base_height_command[:, 0] = CENTER - amp * phase.cos()
+        return
+    env.squat_phase[:, 0] = phase
+    env.squat_freq[:, 0] = torch.as_tensor(freq, dtype=torch.float)
+    env.squat_amp[:, 0] = amp
+    env.squat_center.fill_(CENTER)
+    env._update_rhythm_reference()
+
+
+def set_b0_gait(env, phases):
+    env.phase_frequency.fill_(B0_GAIT_HZ)
+    env.phase[:, 0] = torch.as_tensor(phases, dtype=torch.float)
+    env._update_phase_observation()
+    env._update_gait_reference()
+
+
 @torch.no_grad()
-def simulate(env, runner, freqs, amps, seconds, advance_s):
+def simulate(
+    env, runner, freqs, amps, seconds, advance_s, *, record_pose=False, scenario=None
+):
     """Run the shared evaluation, using IK/PD when runner is None."""
     dt = env.dt
     steps = round((STAND_S + RAMP_S + seconds) / dt)
@@ -153,6 +180,8 @@ def simulate(env, runner, freqs, amps, seconds, advance_s):
     tau_lim = env.actuated_torque_limits
     weight = GRAVITY * env._backend.link_mass.sum(dim=1)
     ik_pd = StandingIkPd(env) if runner is None else None
+    poses = []
+    previous_target = env.dof_pos_target.clone()
     rec = {
         k: []
         for k in (
@@ -165,22 +194,28 @@ def simulate(env, runner, freqs, amps, seconds, advance_s):
             "fz",
             "feet",
             "slip",
+            "target_rate_sq",
         )
     }
     for k in range(steps):
-        phase, amp = schedule(k * dt + advance_s, freqs, amps, STAND_S)
-        env.commands[:] = 0.0
-        env.squat_phase[:, 0] = torch.as_tensor(phase % (2 * np.pi), dtype=torch.float)
-        env.squat_freq[:, 0] = torch.as_tensor(freqs, dtype=torch.float)
-        env.squat_amp[:, 0] = torch.as_tensor(amp, dtype=torch.float)
-        env.squat_center[:] = CENTER
-        env._update_rhythm_reference()
+        if scenario is None:
+            phase, amp = schedule(k * dt + advance_s, freqs, amps, STAND_S)
+            freq = freqs
+        else:
+            phase, freq, amp = scenario.reference(k * dt, advance_s)
+            scenario.apply_push(env, k)
+        set_reference(env, phase, freq, amp)
         if ik_pd is not None:
             ik_pd.set_targets()
         else:
             actions = runner.get_inference_actions()
             runner.set_actions(runner.actor_cfg["actions"], actions)
+        rate = (env.dof_pos_target - previous_target) / dt
+        rec["target_rate_sq"].append(rate.square().mean(dim=1))
+        previous_target.copy_(env.dof_pos_target)
         env.step()
+        if record_pose:
+            poses.append(np.stack([data.qpos.copy() for data in env._backend._datas]))
         q = env.dof_pos.index_select(1, act)
         loads = env.contact_forces[:, env.feet_indices, 2]
         foot_speed = env._rigid_body_lin_vel[:, env.feet_indices, :2].norm(dim=2)
@@ -204,6 +239,8 @@ def simulate(env, runner, freqs, amps, seconds, advance_s):
         rec["feet"].append((loads > CONTACT_N).sum(dim=1))
         rec["slip"].append((foot_speed * (loads > CONTACT_N)).amax(dim=1))
     trace = {k: torch.stack(v).cpu().numpy() for k, v in rec.items()}
+    if record_pose:
+        trace["qpos"] = np.stack(poses)
     return trace, dt
 
 
@@ -336,6 +373,11 @@ def summarize(trace, dt, i, freq, amp, protocol=PROTOCOL):
     )
     if v2:
         m["n_expected_beats"] = len(beats)
+        if "target_rate_sq" in trace:
+            m["rms_joint_target_rate_rad_s"] = float(
+                np.sqrt(trace["target_rate_sq"][win, i].mean())
+            )
+        m["beat_errors_ms"] = (1000 * asyn).tolist() if phase_valid else []
         if not len(beats):
             m.update(gain=None, lag_ms=None, nrmse=None)
     return m
@@ -366,6 +408,65 @@ def trial_conditions(env):
     }
 
 
+def build_evaluation(args, num_envs):
+    import gym.envs  # noqa: F401
+
+    env_cfg, train_cfg = copy.deepcopy(
+        task_registry.get_cfgs(
+            args.task, original_cfg=args.load_run is not None, load_run=args.load_run
+        )
+    )
+    env_cfg.env.num_envs = num_envs
+    env_cfg.env.episode_length_s = STAND_S + RAMP_S + args.seconds + 5
+    env_cfg.commands.resampling_time = env_cfg.env.episode_length_s
+    if args.task != "go2height":
+        env_cfg.commands.tempo_switch_prob = 0.0
+    env_cfg.push_robots.toggle = False
+    env_cfg.init_state.reset_mode = "reset_to_basic"
+    if not args.dr:
+        apply_domain_randomization_override(env_cfg, "off")
+    env_cfg.seed = args.seed
+    train_cfg.runner.device = "cpu"
+    train_cfg.runner.resume = False
+    train_cfg.logging.enable_local_saving = False
+    train_cfg.log_dir = None
+    task_registry.convert_frequencies_to_params(env_cfg, train_cfg)
+    set_seed(args.seed)
+    path = None
+    if args.controller == "ppo":
+        path = Path(
+            get_load_path(
+                name=train_cfg.runner.experiment_name,
+                load_run=train_cfg.runner.load_run,
+                checkpoint=args.checkpoint,
+            )
+        )
+    env = task_registry.make_env(args.task, env_cfg, "cpu", True, "mujoco")
+    try:
+        runner = None
+        if path is not None:
+            runner = task_registry.make_alg_runner(env, train_cfg)
+            runner.load(path, load_optimizer=False)
+            runner.switch_to_eval()
+    except Exception:
+        env._backend.close()
+        raise
+    return env, runner, path, train_cfg
+
+
+@contextmanager
+def atomic_output(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        scratch = Path(stream.name)
+    try:
+        with scratch.open("wb") as stream:
+            yield stream
+        scratch.replace(path)
+    finally:
+        scratch.unlink(missing_ok=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--task", default="go2rhythm")
@@ -389,61 +490,69 @@ def main():
         help="both scores the same rollout and appends .v1/.v2 to the output stem",
     )
     parser.add_argument("--output", type=Path, default=None)
+    parser.add_argument(
+        "--trace", type=Path, help="save the rollout for offline scoring"
+    )
+    parser.add_argument(
+        "--record-pose", action="store_true", help="include qpos in trace"
+    )
+    parser.add_argument(
+        "--rescore", type=Path, help="score an existing rollout archive"
+    )
     args = parser.parse_args()
+    if args.rescore is not None:
+        if args.output is None:
+            parser.error("--rescore requires --output")
+        with np.load(args.rescore, allow_pickle=False) as data:
+            metadata = json.loads(str(data["metadata"]))
+            trace = {k: data[k] for k in data.files if k not in ("metadata", "qpos")}
+        write_scores(metadata, trace, args.protocol, args.output)
+        return
     if args.controller == "ppo" and args.load_run is None:
         parser.error("--load_run is required for PPO")
     if args.controller == "ik-pd" and args.checkpoint != -1:
         parser.error("--checkpoint is only used by PPO")
-    import gym.envs  # noqa: F401
+    if args.controller == "ik-pd" and args.task == "go2height":
+        parser.error("IK/PD requires a rhythm task")
+    if args.record_pose and args.trace is None:
+        parser.error("--record-pose requires --trace")
 
     freqs = [float(f) for f in args.freqs.split(",")]
     amps = [float(a) for a in args.amps.split(",")]
     cells = [(f, a) for f in freqs for a in amps for _ in range(args.replicas)]
-    env_cfg, train_cfg = copy.deepcopy(
-        task_registry.get_cfgs(
-            args.task, original_cfg=args.load_run is not None, load_run=args.load_run
-        )
-    )
-    experiment = train_cfg.runner.experiment_name
-    env_cfg.env.num_envs = len(cells)
-    env_cfg.env.episode_length_s = STAND_S + RAMP_S + args.seconds + 5
-    env_cfg.commands.resampling_time = env_cfg.env.episode_length_s
-    env_cfg.commands.tempo_switch_prob = 0.0
-    env_cfg.push_robots.toggle = False
-    env_cfg.init_state.reset_mode = "reset_to_basic"
-    if not args.dr:
-        apply_domain_randomization_override(env_cfg, "off")
-    env_cfg.seed = args.seed
-    train_cfg.runner.device = "cpu"
-    train_cfg.runner.resume = False
-    train_cfg.logging.enable_local_saving = False
-    train_cfg.log_dir = None
-    task_registry.convert_frequencies_to_params(env_cfg, train_cfg)
-    set_seed(args.seed)
-    path = None
-    if args.controller == "ppo":
-        path = Path(
-            get_load_path(
-                name=experiment,
-                load_run=train_cfg.runner.load_run,
-                checkpoint=args.checkpoint,
-            )
-        )
-    env = task_registry.make_env(args.task, env_cfg, "cpu", True, "mujoco")
+    env, runner, path, train_cfg = build_evaluation(args, len(cells))
     try:
-        conditions = trial_conditions(env) if args.protocol != "v1" else None
-        runner = None
-        if path is not None:
-            runner = task_registry.make_alg_runner(env, train_cfg)
-            runner.load(path, load_optimizer=False)
-            runner.switch_to_eval()
+        conditions = trial_conditions(env)
+        if args.task == "go2height":
+            rng = np.random.default_rng(args.seed)
+            if args.dr:
+                phases = rng.uniform(0, math.tau, len(cells))
+            else:
+                phases = np.tile(
+                    np.arange(args.replicas) * math.tau / args.replicas,
+                    len(cells) // args.replicas,
+                )
+            set_b0_gait(env, phases)
+            conditions["b0_gait"] = {
+                "frequency_hz": B0_GAIT_HZ,
+                "phase_rad": phases.tolist(),
+            }
         cell_f = np.array([c[0] for c in cells])
         cell_a = np.array([c[1] for c in cells])
-        trace, dt = simulate(env, runner, cell_f, cell_a, args.seconds, args.advance_s)
+        trace, dt = simulate(
+            env,
+            runner,
+            cell_f,
+            cell_a,
+            args.seconds,
+            args.advance_s,
+            record_pose=args.record_pose,
+        )
+        trained = [] if args.task == "go2height" else env.cfg.commands.squat_freqs
     finally:
         env._backend.close()
 
-    report_dir = Path(GYM_ROOT_DIR, "logs", f"{experiment}_eval")
+    report_dir = Path(GYM_ROOT_DIR, "logs", f"{train_cfg.runner.experiment_name}_eval")
     if path is None:
         report_dir /= "ik-pd"
         if args.load_run is not None:
@@ -467,14 +576,38 @@ def main():
         ).strip(),
         "worktree": subprocess.check_output(["git", "status", "--short"], text=True),
     }
-    arguments = {k: v for k, v in vars(args).items() if k != "protocol"}
+    report.update(
+        arguments={
+            k: v
+            for k, v in vars(args).items()
+            if k not in {"protocol", "output", "trace", "record_pose", "rescore"}
+        },
+        dt=dt,
+        cells=cells,
+        trained=list(trained),
+        conditions=conditions,
+    )
+    if args.trace is not None:
+        with atomic_output(args.trace) as archive:
+            np.savez_compressed(archive, metadata=json.dumps(report), **trace)
+    write_scores(report, trace, args.protocol, args.output, report_dir, suffix)
+
+
+def write_scores(metadata, trace, scoring, output_path, report_dir=None, suffix=""):
+    arguments, dt, cells, trained, conditions = (
+        metadata[k] for k in ("arguments", "dt", "cells", "trained", "conditions")
+    )
+    report = {
+        k: v
+        for k, v in metadata.items()
+        if k not in {"arguments", "dt", "cells", "trained", "conditions"}
+    }
     protocols = {"v1": PROTOCOL, "v2": PROTOCOL_V2}
-    versions = protocols if args.protocol == "both" else (args.protocol,)
-    trained = set(env_cfg.commands.squat_freqs)
+    versions = protocols if scoring == "both" else (scoring,)
     for version in versions:
         protocol = protocols[version]
-        output = args.output or report_dir / f"{protocol}{suffix}.json"
-        if args.output is not None and args.protocol == "both":
+        output = output_path or report_dir / f"{protocol}{suffix}.json"
+        if output_path is not None and scoring == "both":
             output = output.with_name(f"{output.stem}.{version}{output.suffix}")
         results = [
             summarize(trace, dt, i, f, a, protocol) for i, (f, a) in enumerate(cells)
@@ -482,7 +615,7 @@ def main():
         for i, m in enumerate(results):
             m["trained_freq"] = m["freq_hz"] in trained
             if version == "v2":
-                m["replica"] = i % args.replicas
+                m["replica"] = i % arguments["replicas"]
         scored = (
             {"protocol": protocol}
             | report
@@ -494,9 +627,9 @@ def main():
         )
         if version == "v2":
             scored["trial_conditions"] = conditions
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(json.dumps(scored, indent=1) + "\n")
-        if args.protocol != "v1":
+        with atomic_output(output) as stream:
+            stream.write((json.dumps(scored, indent=1) + "\n").encode("utf-8"))
+        if scoring != "v1":
             print(protocol)
         for m in results:
             timing = (

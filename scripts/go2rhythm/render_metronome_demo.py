@@ -21,7 +21,10 @@ import tempfile
 import wave
 from pathlib import Path
 
-import media_common as mc  # first: picks the OpenGL backend
+if __package__:
+    from scripts.go2rhythm import media_common as mc
+else:
+    import media_common as mc
 import numpy as np
 import torch
 from PIL import Image, ImageDraw
@@ -267,15 +270,17 @@ def plot_strip(draw, y0, j, t, rec, dt):
     )
 
 
-def click_track(path, duration, rate=48000):
+def click_track(
+    path, duration, rate=48000, *, beats=BEATS, accents=(0, SEGMENTS[0][1])
+):
     n = int(round(duration * rate))
     audio = np.zeros(n)
     k = np.arange(int(0.04 * rate))
-    for idx, b in enumerate(BEATS):
+    for idx, b in enumerate(beats):
         start = int(round(b * rate))
         if start >= n:
             break
-        freq = 1500.0 if idx in (0, SEGMENTS[0][1]) else 1000.0
+        freq = 1500.0 if idx in accents else 1000.0
         burst = 0.6 * np.sin(2 * np.pi * freq * k / rate) * np.exp(-k / (0.008 * rate))
         end = min(n, start + len(burst))
         audio[start:end] += burst[: end - start]

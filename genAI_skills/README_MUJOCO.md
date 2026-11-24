@@ -466,6 +466,14 @@ zero-phase smoothing and sub-sample bottom times, or `--protocol both` to score
 one rollout twice. With `--output logs/ik-pd.json`, `both` writes
 `logs/ik-pd.v1.json` and `logs/ik-pd.v2.json`. Compare reports within a protocol.
 
+Use `--task go2height --load_run RUN --checkpoint N` for the frozen B0
+controller. The evaluator drives its height command while preserving its
+2 Hz gait clock and saved Go2Height reset and control parameters. Save one
+rollout with `--trace PATH.npz` and add `--record-pose` to save poses for
+rendering. Reuse it with `--rescore PATH.npz --protocol both --output PATH.json`.
+The [proposal v13 handoff](../docs/ikpd-baseline-handoff.md) records the
+campaign and its matching and validation scope.
+
 ### Go2Rhythm tempo-switch recording
 
 The shared recorder uses a 5 cm command and a beat-aligned switch from 60 to
@@ -482,6 +490,9 @@ use the current task config. Use `--controller ppo --load_run RUN` for Policy C
 or add `--task go2rhythm_reactive --advance_s 0.013` for B′ with advance.
 `--out PATH.mp4` selects the destination. The earlier 4 cm demo remains
 available via `python -m scripts.render_go2rhythm_video`.
+
+`scripts.go2rhythm.render_comparison` stacks synchronized metronome clips
+or renders saved poses with a shared metronome and matching telemetry overlays.
 
 ## Notes
 

@@ -10,23 +10,41 @@ Usage, from the repository root:
       [AMP_M]
 """
 
+import argparse
 import json
-import sys
+from pathlib import Path
+
+
+PROPOSAL_TRAINING_TEMPOS = (0.5, 0.75, 1.0, 1.5, 2.0)
 
 
 def main():
-    if len(sys.argv) < 2:
-        raise SystemExit(__doc__)
-    with open(sys.argv[1]) as f:
-        report = json.load(f)
-    amp = float(sys.argv[2]) if len(sys.argv) > 2 else 0.04
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("report", type=Path)
+    parser.add_argument("amplitude_m", type=float, nargs="?", default=0.04)
+    parser.add_argument(
+        "--proposal-tempos",
+        action="store_true",
+        help="use v13 training tempos for controllers such as frozen B0",
+    )
+    args = parser.parse_args()
+    report = json.loads(args.report.read_text(encoding="utf-8"))
     rows = [
         r
         for r in report["results"]
-        if r["trained_freq"] and abs(r["amp_m"] - amp) < 1e-6
+        if abs(r["amp_m"] - args.amplitude_m) < 1e-6
+        and (
+            r["freq_hz"] in PROPOSAL_TRAINING_TEMPOS
+            if args.proposal_tempos
+            else r["trained_freq"]
+        )
     ]
-    if not rows:
-        raise SystemExit(f"no training-tempo cells at amplitude {amp} m")
+    if not rows or any(r["mean_async_ms"] is None for r in rows):
+        parser.error("calibration requires valid timing in the selected cells")
+    if args.proposal_tempos and {r["freq_hz"] for r in rows} != set(
+        PROPOSAL_TRAINING_TEMPOS
+    ):
+        parser.error("proposal calibration requires all five training tempos")
     for r in rows:
         print(
             f"f={r['freq_hz']:.3f} Hz  async {r['mean_async_ms']:+.1f} ms  "
