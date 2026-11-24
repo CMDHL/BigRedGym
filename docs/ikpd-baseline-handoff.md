@@ -1,109 +1,180 @@
-# IK/PD rhythm squat evaluation handoff
+# Go2Rhythm v6 IK/PD evaluation handoff
 
-The baseline and recorder are in `bb83cf6` on `feature/ikpd-baseline`, based on
-`54d7cda`. The results below use MuJoCo CPU at 50 Hz and
-`go2rhythm-fixed-tempo-v1`. The timing issue affects IK/PD, B′, and C.
+The baseline branch includes `feature/rhythm-squat` through `2b176a9`. The
+benchmarks and video below were generated from the clean `75c6848` checkout.
+The [stance v6 release](https://github.com/HuaijinPeter/BigRedGym/releases/tag/go2rhythm-stance_v6)
+builds on `c7667aa` and supplies both `model_1000.pt` files and their saved
+environment and runner configs. Extract the release archive from the repo root
+so its files land under `logs/`. The older reset, scorer, and DR diagnostics
+remain in the [pre-v6 handoff](https://github.com/HuaijinPeter/BigRedGym/blob/17f6d28/docs/ikpd-baseline-handoff.md).
 
-## Timing scorer
+## v6 IK/PD and shared video
 
-`summarize()` starts the trace half a cycle before the first scored beat and
-feeds every remaining sample to `bottom_async()`, including the tail beyond the
-last beat's half-cycle boundary. The FFT filter treats this trace as periodic
-over `N × dt`. A partial cycle at the seam causes spectral leakage. The hard
-band mask distorts the reconstructed minima, and the sample-wise `argmin`
-quantizes their reported time in 20 ms steps.
-[Scorer](../scripts/evaluate_go2rhythm.py#L185-L217)
+Stance v6 spawns at 0.275 m with hip, thigh, and calf angles of
+`0, 0.9494, -1.8988` rad. The baseline uses the saved C environment config,
+including its IK foot offsets and PD gains. It keeps the existing IMU leveling
+correction and uses the following additions.
 
-At the default 16 s steady segment, the ideal 2 cm waveform
-`0.27 - 0.02*cos(2*pi*f*(t-2))` produces the following results. The diagnostic
-crop keeps `round(n_beats / (f * dt))` samples from the same window start and
-leaves the filter and beat search unchanged.
+- The PD velocity target is the backward difference of the stance IK target
+  driven by reference height, with the current leveling correction held fixed.
+  The target is bounded by the configured joint speed limits.
+- The nominal support loads are mapped into joint torques with the stance
+  Jacobian. Each load is multiplied by `max(0, 1 + h_ddot/g)`, using the
+  sinusoid's acceleration `A (2πf)² cos(phase)`. During the ramp it uses
+  the instantaneous amplitude and omits the amplitude derivative.
 
-| Frequency | Cycles in v1 FFT | Ideal v1 mean / SD (ms) | Ideal cropped mean / SD (ms) | Measured IK/PD v1 → cropped SD (ms) |
-| --- | --- | --- | --- | --- |
-| 0.400 Hz | 3.704 | +33.3 / 73.6 | 0 / 0 | 81.6 → 0 |
-| 0.500 Hz | 5.510 | +8.0 / 60.1 | 0 / 0 | 60.1 → 0 |
-| 0.625 Hz | 7.763 | +14.3 / 31.6 | 0 / 0 | 31.6 → 0 |
+The shared metronome recorder uses the release schedule and presentation.
+It stands for 2 s, ramps for 2 s, switches from 60 to 90 BPM at 11 s, and
+commands ±5 cm about 0.27 m. The old IK/PD controller at this setup reached
+103.8° tilt after the switch. The updated recording reached 0.6° peak tilt
+and had all four feet loaded (>5 N each) on every frame from the first beat.
+The demo reports its own steady-segment measurements.
 
-All nine nominal IK/PD trials at these frequencies and amplitudes of 2, 4,
-and 6 cm passed both gates in the diagnostic replay after cropping, with
-+20 ms measured mean asynchrony. A synthetic ±35 ms shift recovered ±40 ms
-on these sampled grids after cropping. The v1 SD limit is 30 ms.
-
-Align the filter window to complete beat cycles and handle non-integral
-samples per cycle by resampling or by using a padded zero-phase filter with
-edge exclusion. Interpolate each isolated minimum for sub-step timing. Add
-tests for ideal and shifted sinusoids across durations, frequencies, and
-sampling grids, plus flat signals and traces with too few beats. V1 raises
-`IndexError` at `beats[0]` when no beat qualifies. Version the revised scorer
-and regenerate the three controllers' results together.
-
-## Nominal and randomized comparison
-
-The original 9/36 nominal and 19/36 randomized totals cover different grids.
-On the common grid of 0.75, 1.0, and 1.25 Hz at 2, 4, and 6 cm, the nominal
-rerun passed **24/36** and configured domain randomization (DR) passed **19/36**.
-Both used four ordered replicas per cell, seed 123, 16 s steady segments, and
-the original basic reset. Each nominal cell's four replicas are repeats of the
-same conditions. At 1.25 Hz, both modes passed 0/12 across the three amplitudes.
-Gain exceeded the 1.2 limit in every nominal and safety-passing DR trial at
-that frequency.
-
-| Seed 123 setup | Both gates | Safety gate |
+| Tempo | Bottom minus beat, mean ± SD | Height gain |
 | --- | ---: | ---: |
-| Nominal | 24/36 | 36/36 |
-| Full DR | 19/36 | 31/36 |
-| Friction only | 24/36 | 36/36 |
-| Mass only | 19/36 | 36/36 |
-| PD gains only | 13/36 | 26/36 |
-| Full DR with fixed PD gains | 22/36 | 36/36 |
-
-PD gain perturbations alone produced safety failures, and fixing PD gains
-in full DR removed all five safety failures at this seed. Three of the five
-full-DR safety failures were already above 12° at the first
-beat (2 s), and all five crossed 12° by 3.62 s, before the amplitude ramp ended.
-One triggered base-contact termination. Full DR seeds 124 and 125 passed
-15/36 and 18/36. The MuJoCo path for per-environment mass models with all mass
-scales fixed to 1.0 matched nominal pass counts, with a maximum gain difference
-of 0.020.
-[Evaluation setup](../scripts/evaluate_go2rhythm.py#L282-L316) ·
-[DR ranges](../gym/envs/go2/go2trot_config.py#L73-L81) ·
-[DR overrides](../gym/envs/base/domain_randomization.py#L68-L104) ·
-[Mass randomization path](../gym/envs/base/mujoco_cpu_backend.py#L150-L197)
-
-Run the grid with and without `--dr`, using a distinct `--output` for each
-report. For the single-axis rows, apply the existing randomization override
-before `make_env()` and keep the same seed, batch order, and scoring code.
+| 60 BPM | +3.8 ± 2.4 ms | 0.962 |
+| 90 BPM | +7.5 ± 1.2 ms | 0.971 |
 
 ```bash
-uv run --frozen python -m scripts.evaluate_go2rhythm --controller ik-pd \
-  --freqs 0.75,1.0,1.25 --amps 0.02,0.04,0.06 --seconds 16 \
-  --replicas 4 --seed 123 --output logs/ikpd_nominal_matched.json
+uv run --frozen --with imageio-ffmpeg python scripts/go2rhythm/render_metronome_demo.py \
+  --controller ik-pd --load_run Nov23_15-32-46_stance_v6 \
+  --out logs/go2rhythm_media/go2rhythm_stance_v6_IKPD_metronome_sim.mp4
 ```
 
-Pair future comparisons on frequency, amplitude, seed, and replica, and
-record the sampled friction, link-mass scales, and joint PD scales. Keep all
-replicas when aggregating. The fetched `compare_evals.py` helper is documented
-for single-trial results and keys rows by amplitude and frequency, so a
-multi-replica report currently keeps only the last row per cell. It retained
-9 of the 36 rows and 5 of the 19 passes when given the full-DR report.
-[Comparison loader](https://github.com/HuaijinPeter/BigRedGym/blob/2b176a9/scripts/go2rhythm/compare_evals.py#L20-L27)
+The local MP4 and adjacent `_metrics.json` are under `logs/go2rhythm_media/`.
+The MP4 was decoded and checked at six points across both tempos, and its AAC
+track contains all 22 scheduled clicks.
 
-## Upstream handoff
+## Fixed-tempo timing protocols
 
-Huaijin's `feature/rhythm-squat` at `2b176a9` contains the 60 → 90 BPM
-metronome recorder and a centered standing reset at 0.275 m. The prior IK/PD
-video used the legacy reset and a 4 cm command. The upstream demo uses 5 cm.
-[Standing reset](https://github.com/HuaijinPeter/BigRedGym/blob/2b176a9/gym/envs/go2/go2rhythm_config.py#L42-L58) ·
-[Metronome recorder](https://github.com/HuaijinPeter/BigRedGym/blob/2b176a9/scripts/go2rhythm/render_metronome_demo.py)
+**v1** (`go2rhythm-fixed-tempo-v1`) remains the CLI default. Its FFT treats the
+scored trace as periodic. The trace can contain a partial cycle at the end,
+even though only beats with complete half-cycle search windows qualify. The
+seam leaks energy across bins, the hard band mask distorts the timing, and
+the sampled argmin quantizes it in 20 ms steps. Legacy scoring and criteria
+are preserved. All metric fields matched the pre-change scorer exactly on
+27 noisy synthetic traces across three sample grids.
 
-On the same seed-123 grid, lowering the original spawn from 0.40 to 0.345 m
-with its original joint posture yielded 36/36 safety passes and 22/36 joint
-passes under full DR. Applying the upstream reset position and joint angles
-in memory yielded 36/36 safety and 16/36 joint passes nominally, and 23/36
-safety and 15/36 joint passes under full DR. The joint angles also change the
-IK foot offsets and nominal weight distribution. Track settling and steady
-failures separately, and match the reset and DR draws across controllers
-before comparing results.
-[IK foot offsets](../gym/envs/go2/go2height.py#L24-L36) ·
-[IK/PD support loads](../scripts/evaluate_go2rhythm.py#L63-L90)
+**v2** (`go2rhythm-fixed-tempo-v2`) keeps the reference schedule, eligible
+beats, fundamental gain and lag, safety window, and thresholds. It applies
+a centered Hann smoother spanning half a period to real post-ramp samples,
+using only positions with full support. Within each beat's half-open ±½-cycle
+window it finds a local minimum and fits a parabola through that sample and
+its two neighbors. Local smoothing preserves between-beat variation and can
+still shift the minima of asymmetric waveforms. Timing requires gain ≥ 0.5,
+at least two expected beats, and a valid minimum for every expected beat.
+Otherwise the mean, SD, and phase lock are JSON null and sync fails.
+With zero eligible beats, safety uses the post-ramp samples, or the whole
+record when those are unavailable.
+
+At 0.4, 0.5, and 0.625 Hz, v1 reports 73.6, 60.1, and 31.6 ms SD on ideal
+50 Hz sampled sinusoids. v2 recovers ideal offsets of 0 and ±35 ms to within
+0.2 ms across the tested sample grids, durations, and frequencies. The
+regression suite also exercises beat-to-beat jitter, flat traces, and short
+runs. [Timing tests](../tests/unit_tests/test_go2rhythm_timing.py)
+
+## Matched simulation
+
+All controllers used MuJoCo CPU with 20 ms control and physics steps, the
+basic v6 stance reset, a 0.27 m center, no pushes, seed 123, 2 s standing,
+2 s amplitude ramp, and 16 s at full amplitude. The nominal grid comprised
+12 frequencies from 0.4 to 2.5 Hz at 2, 4, and 6 cm. The DR grid comprised
+0.75, 0.875, 1, 1.25, 1.5, and 2 Hz at 4 cm, with three replicas per cell.
+The realized initial states, friction, link-mass scales, and joint PD gains
+and scales matched across controllers within each grid. The v2 JSON stores
+these draws under `trial_conditions` in result row order. Match results on
+amplitude, frequency, seed, and replica.
+
+IK/PD and C used the saved C environment config. B′ and B′ +13 ms used the
+same released reactive checkpoint and config. The 13 ms advance is the
+release's existing training-tempo calibration at 4 cm. It applies to controller
+inputs and stayed fixed across protocols. All timing references use the
+original beat times. One simulation per controller and grid was scored with
+both protocols. The report pairs have identical gain and safety fields.
+
+### v1 results
+
+Each count requires both synchronization and safety. Each nominal amplitude
+has 12 trials.
+
+| Controller | Nominal 2 cm | Nominal 4 cm | Nominal 6 cm | Nominal total | 4 cm DR |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| IK/PD | 7 | 8 | 6 | 21/36 | 8/18 |
+| B′ | 7 | 7 | 7 | 21/36 | 18/18 |
+| B′ +13 ms | 8 | 8 | 7 | 23/36 | 18/18 |
+| C | 9 | 7 | 7 | 23/36 | 18/18 |
+
+All controllers failed sync at 0.4 and 0.5 Hz. At 4 cm and 0.625 Hz,
+only B′ +13 ms passed. The other three had a measured timing SD of 31.6 ms,
+just above the 30 ms gate.
+
+### v2 results
+
+| Controller | Nominal 2 cm | Nominal 4 cm | Nominal 6 cm | Nominal total | 4 cm DR |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| IK/PD | 10 | 11 | 9 | 30/36 | 9/18 |
+| B′ | 10 | 10 | 9 | 29/36 | 18/18 |
+| B′ +13 ms | 10 | 10 | 9 | 29/36 | 18/18 |
+| C | 11 | 10 | 9 | 30/36 | 18/18 |
+
+The nominal pass changes are confined to 0.4–0.625 Hz. All four controllers
+passed all nine of those cells. Example results on the same 0.5 Hz, 4 cm
+rollouts show the timing change. Values are mean ± SD in ms.
+
+| Controller | v1 timing and joint pass | v2 timing and joint pass |
+| --- | --- | --- |
+| IK/PD | +8.0 ± 60.1, fail | +5.2 ± 0.4, pass |
+| B′ | +12.0 ± 54.6, fail | +12.1 ± 0.0, pass |
+| B′ +13 ms | +8.0 ± 60.1, fail | −0.9 ± 0.0, pass |
+| C | +8.0 ± 60.1, fail | +1.7 ± 0.0, pass |
+
+For v2 at nominal 4 cm, IK/PD passed every tested frequency from 0.4 through
+2.25 Hz. At 2.25 Hz its gain was 0.802. The three PPO variants passed through
+2.0 Hz and went below the 0.30 body-weight load floor at 2.25 Hz. On 4 cm DR,
+IK/PD passed 0/3, 3/3, 2/3, 1/3, 0/3, and 3/3 in frequency order. It cleared the
+safety gate in 10/18 under both protocols. Six trials exceeded 88° of tilt
+and lost all normal load at some point. The only v2 DR pass change was
+one IK/PD replica at 0.875 Hz. C, B′, and B′ +13 ms each passed all 18 DR trials.
+
+Proposal v13's formal `f*(A)` requires multiple training seeds, 60 randomized
+trials per seed and cell, and success-rate uncertainty. These checks use one
+released checkpoint per policy and three DR draws per cell. The 4 cm results
+show the same sampled upper pass frequency for C and B′ +13 ms on the
+nominal grid and a tie across the DR grid.
+
+## Reproduce and compare
+
+```bash
+dir=logs/go2rhythm_eval/stance_v6_matched
+c_run=Nov23_15-32-46_stance_v6
+b_run=Nov23_15-52-59_stance_v6
+for setup in nominal dr; do
+  if [ "$setup" = nominal ]; then
+    grid=(--freqs 0.4,0.5,0.625,0.75,0.875,1.0,1.25,1.5,1.75,2.0,2.25,2.5
+          --amps 0.02,0.04,0.06)
+  else
+    grid=(--freqs 0.75,0.875,1.0,1.25,1.5,2.0 --amps 0.04 --dr --replicas 3)
+  fi
+  for name in IKPD C Bprime Bprime_adv13ms; do
+    case "$name" in
+      IKPD) ctl=(--controller ik-pd --load_run "$c_run");;
+      C) ctl=(--load_run "$c_run" --checkpoint 1000);;
+      Bprime*) ctl=(--task go2rhythm_reactive --load_run "$b_run" --checkpoint 1000);;
+    esac
+    if [ "$name" = Bprime_adv13ms ]; then ctl+=(--advance_s 0.013); fi
+    OMP_NUM_THREADS=1 uv run --frozen python -m scripts.evaluate_go2rhythm \
+      "${ctl[@]}" "${grid[@]}" --protocol both --seconds 16 --seed 123 \
+      --output "$dir/${name}_${setup}.json"
+  done
+done
+```
+
+Each invocation writes a `.v1.json` and a `.v2.json` report. Use
+`scripts/go2rhythm/compare_evals.py` on same-protocol reports. It displays all
+replicas and counts passes per cell. For example, with the v2 DR reports:
+
+```bash
+uv run --frozen python scripts/go2rhythm/compare_evals.py \
+  IKPD="$dir/IKPD_dr.v2.json" Bprime="$dir/Bprime_dr.v2.json" \
+  Bprime_adv="$dir/Bprime_adv13ms_dr.v2.json" C="$dir/C_dr.v2.json"
+```
