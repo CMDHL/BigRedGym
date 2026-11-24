@@ -131,6 +131,7 @@ def test_foot_placement_is_high_in_the_nominal_posture(task):
 def test_ik_pd_sets_actuated_targets_relative_to_default_pose(task):
     low, high = task.command_ranges["base_height"]
     task.base_height_command[:, 0] = torch.linspace(low - 0.1, high + 0.1, NUM_ENVS)
+    task.squat_amp.zero_()
     task.projected_gravity[:, :2] = 0.0
     task.dof_vel_target.fill_(1.0)
     controller = evaluate_go2rhythm.StandingIkPd(task)
@@ -151,6 +152,29 @@ def test_ik_pd_sets_actuated_targets_relative_to_default_pose(task):
     assert torch.all(calf_angles[:, front] > calf_angles[:, rear])
 
 
+def test_ik_pd_tracks_ik_velocity_and_modulates_support_load(task):
+    task.projected_gravity[:, :2] = 0
+    task.base_height_command.fill_(0.27)
+    task.squat_amp.zero_()
+    controller = evaluate_go2rhythm.StandingIkPd(task)
+    controller.set_targets()
+    previous = task.dof_pos_target.clone()
+
+    task.base_height_command.fill_(0.272)
+    controller.set_targets()
+    expected = (task.dof_pos_target - previous) / task.dt
+    torch.testing.assert_close(task.dof_vel_target, expected)
+    static_torque = task.tau_ff.clone()
+
+    task.squat_amp.fill_(0.04)
+    task.squat_freq.fill_(1.5)
+    task.squat_phase.zero_()
+    controller.set_targets()
+    scale = 1 + 0.04 * (math.tau * 1.5) ** 2 / GRAVITY
+    torch.testing.assert_close(task.tau_ff, static_torque * scale)
+    assert torch.count_nonzero(task.dof_vel_target) == 0
+
+
 def test_checkpoint_free_evaluation_uses_shared_metrics(monkeypatch, tmp_path):
     output = tmp_path / "ik-pd.json"
     monkeypatch.setattr(
@@ -166,24 +190,30 @@ def test_checkpoint_free_evaluation_uses_shared_metrics(monkeypatch, tmp_path):
             "0.02",
             "--seconds",
             "16",
+            "--protocol",
+            "both",
             "--output",
             str(output),
         ],
     )
     evaluate_go2rhythm.main()
 
-    report = json.loads(output.read_text())
-    assert report["protocol"] == evaluate_go2rhythm.PROTOCOL
-    assert report["controller"] == "ik-pd"
-    assert report["checkpoint"] is None
-    assert report["checkpoint_sha256"] is None
-    [result] = report["results"]
-    assert result["n_beats"] >= 2
-    assert result["survived"]
-    assert 0.8 <= result["gain"] <= 1.2
-    assert result["sync_pass"]
-    assert result["safety_pass"]
-    assert result["frac_steps_all_feet_down"] > 0.95
+    for version, protocol in (
+        ("v1", evaluate_go2rhythm.PROTOCOL),
+        ("v2", evaluate_go2rhythm.PROTOCOL_V2),
+    ):
+        report = json.loads(output.with_suffix(f".{version}.json").read_text())
+        assert report["protocol"] == protocol
+        assert report["controller"] == "ik-pd"
+        assert report["checkpoint"] is None
+        assert report["checkpoint_sha256"] is None
+        [result] = report["results"]
+        assert result["n_beats"] >= 2
+        assert result["survived"]
+        assert 0.8 <= result["gain"] <= 1.2
+        assert result["sync_pass"]
+        assert result["safety_pass"]
+        assert result["frac_steps_all_feet_down"] > 0.95
 
 
 def test_foot_placement_keeps_a_slope_far_from_nominal(task):

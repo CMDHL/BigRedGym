@@ -1,4 +1,4 @@
-"""Render a Go2Rhythm policy squatting to a metronome (Unitree Go2, MuJoCo).
+"""Render a Go2Rhythm controller squatting to a metronome (Unitree Go2, MuJoCo).
 
 Drives the beat phase from a fixed schedule, as deployment would: 2 s
 standing, then 60 BPM (9 beats, 2 s amplitude ramp), then 90 BPM (12 beats),
@@ -9,6 +9,8 @@ click track. Simulation only, nominal dynamics (no randomization, no pushes).
 Usage, from the repository root:
   uv run --frozen scripts/go2rhythm/render_metronome_demo.py --load_run <run> \
       [--task go2rhythm_reactive --advance_s 0.013] [--out OUT.mp4] [--preview DIR]
+  uv run --frozen scripts/go2rhythm/render_metronome_demo.py --controller ik-pd \
+      [--load_run <run>]
 Needs ffmpeg on PATH (or --ffmpeg). Outputs default to logs/go2rhythm_media/.
 """
 
@@ -23,6 +25,8 @@ import media_common as mc  # first: picks the OpenGL backend
 import numpy as np
 import torch
 from PIL import Image, ImageDraw
+
+from scripts.evaluate_go2rhythm import StandingIkPd
 
 CENTER, AMP = 0.27, 0.05
 STAND_S, RAMP_S, TAIL_S = 2.0, 2.0, 0.5
@@ -74,6 +78,7 @@ def simulate(env, runner, advance_s=0.0):
     dt = env.dt
     steps = round((BEATS[-1] + TAIL_S) / dt)
     data = env._backend._datas[0]
+    ik_pd = StandingIkPd(env) if runner is None else None
     rec = {"qpos": [data.qpos.copy()], "h": [float(env.base_height[0, 0])]}
     rec.update(feet=[4], tilt=[0.0], term=[False])
     for k in range(steps):
@@ -86,7 +91,12 @@ def simulate(env, runner, advance_s=0.0):
         env.squat_amp[:] = amp
         env.squat_center[:] = CENTER
         env._update_rhythm_reference()
-        runner.set_actions(runner.actor_cfg["actions"], runner.get_inference_actions())
+        if ik_pd is not None:
+            ik_pd.set_targets()
+        else:
+            runner.set_actions(
+                runner.actor_cfg["actions"], runner.get_inference_actions()
+            )
         env.step()
         loads = env.contact_forces[0, env.feet_indices, 2]
         g = env.projected_gravity[0]
@@ -207,7 +217,7 @@ def compose(view, j, t, rec, metrics, dt, label):
     grey = (190, 190, 190)
     draw.text(
         (12, foot_y + 7),
-        "Simulation only (MuJoCo, nominal dynamics) · prototype policy; control "
+        "Simulation only (MuJoCo, nominal dynamics) · prototype controller; control "
         "settings not yet matched to deployment",
         font=F_SMALL,
         fill=grey,
@@ -279,29 +289,44 @@ def click_track(path, duration, rate=48000):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--load_run", required=True)
+    parser.add_argument("--controller", choices=("ppo", "ik-pd"), default="ppo")
+    parser.add_argument(
+        "--load_run", help="required for PPO; optional saved config for IK/PD"
+    )
     parser.add_argument("--task", default="go2rhythm")
     parser.add_argument("--advance_s", type=float, default=0.0)
-    parser.add_argument(
-        "--label",
-        default="Policy C: observes beat phase, tempo and amplitude (PPO, "
-        "four-foot stance)",
-    )
+    parser.add_argument("--label", default=None)
     parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--ffmpeg", default=None)
     parser.add_argument("--preview", type=Path, default=None)
     args = parser.parse_args()
-    out = args.out or mc.MEDIA_DIR / f"{args.task}_{args.load_run}_metronome.mp4"
+    if args.controller == "ppo" and args.load_run is None:
+        parser.error("--load_run is required for PPO")
+    stem = f"{args.task}_{args.load_run or 'current'}"
+    if args.controller == "ik-pd":
+        stem += "_ik-pd"
+    out = args.out or mc.MEDIA_DIR / f"{stem}_metronome.mp4"
+    default_labels = {
+        "ik-pd": "IK/PD baseline · four-foot stance",
+        "go2rhythm": "Policy C · beat phase, tempo and amplitude (PPO)",
+        "go2rhythm_reactive": "Policy B′ · height target (PPO)",
+    }
+    label_key = args.controller if args.controller == "ik-pd" else args.task
+    label = args.label or default_labels.get(label_key, args.task)
     out.parent.mkdir(parents=True, exist_ok=True)
 
     seconds = BEATS[-1] + TAIL_S
-    env, runner, ckpt = mc.build_env(args.load_run, args.task, seconds, SEED)
+    env, runner, ckpt = mc.build_env(
+        args.load_run, args.task, seconds, SEED, controller=args.controller
+    )
     try:
         rec, dt = simulate(env, runner, args.advance_s)
         metrics = analyse(rec, dt)
         metrics["provenance"] = mc.provenance(ckpt) | {
             "settings": {
                 "task": args.task,
+                "controller": args.controller,
+                "load_run": args.load_run,
                 "advance_s": args.advance_s,
                 "center_m": CENTER,
                 "amp_m": AMP,
@@ -313,9 +338,7 @@ def main():
         view = mc.OffscreenView(env._backend._mjm, W, H_RENDER)
 
         def frame(j):
-            return compose(
-                view(rec["qpos"][j]), j, j * dt, rec, metrics, dt, args.label
-            )
+            return compose(view(rec["qpos"][j]), j, j * dt, rec, metrics, dt, label)
 
         frames = len(rec["h"])
         if args.preview:

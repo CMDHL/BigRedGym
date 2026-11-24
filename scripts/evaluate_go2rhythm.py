@@ -31,6 +31,7 @@ from gym.utils.task_registry import task_registry
 from gym.utils.torch_quat import quat_rotate_inverse
 
 PROTOCOL = "go2rhythm-fixed-tempo-v1"
+PROTOCOL_V2 = "go2rhythm-fixed-tempo-v2"
 CENTER, STAND_S, RAMP_S, SKIP_CYCLES = 0.27, 2.0, 2.0, 2
 CONTACT_N = 5.0
 JOINTS = ("hip", "thigh", "calf")
@@ -55,14 +56,18 @@ def schedule(t, freq, amp, start):
 
 
 class StandingIkPd:
-    """Level-stance IK with the task's joint PD gains and nominal gravity support."""
+    """Level-stance IK with joint PD, target velocity and vertical load feedforward."""
 
     LEVELING_GAIN = 2.0
     MAX_LEVEL_CORRECTION_M = 0.10
 
     def __init__(self, env):
         self.env = env
+        self.previous_height = None
         self.default = env.default_dof_pos.index_select(1, env.actuated_dof_indices)
+        self.velocity_limit = env.dof_vel_limits.index_select(
+            0, env.actuated_dof_indices
+        )
         layout = env.robot_layout
         legs = [
             name.removesuffix("_thigh_joint") for name in layout.dof_groups["thighs"]
@@ -97,21 +102,41 @@ class StandingIkPd:
         correction = self.LEVELING_GAIN * (
             env.projected_gravity[:, :2] @ self.leveling_lever.T
         )
-        height = env.base_height_command + correction.clamp(
+        correction = correction.clamp(
             -self.MAX_LEVEL_CORRECTION_M, self.MAX_LEVEL_CORRECTION_M
         )
-        posture = env._leg_posture(height.clamp(low, high))
+        height = env.base_height_command
+        posture = env._leg_posture((height + correction).clamp(low, high))
         # LeggedRobot's PD target is a joint position offset, in radians.
         env.dof_pos_target.copy_(posture - self.default)
-        env.dof_vel_target.zero_()
-        # Counter the nominal vertical ground reactions with -J_z.T @ F_z,
-        # evaluated at the desired posture using the same two-link geometry.
+        if self.previous_height is None:
+            env.dof_vel_target.zero_()
+            self.previous_height = height.clone()
+        else:
+            # Differentiate the height command with the current leveling
+            # correction held fixed, so IMU motion does not drive the D target.
+            previous = env._leg_posture(
+                (self.previous_height + correction).clamp(low, high)
+            )
+            velocity = (posture - previous) / env.dt
+            env.dof_vel_target.copy_(
+                velocity.clamp(-self.velocity_limit, self.velocity_limit)
+            )
+            self.previous_height.copy_(height)
+        # Scale each nominal support load by (g + h'') / g for the squat.
+        # Use the periodic acceleration term through the ramp and tempo
+        # switch. A planted foot can only supply compressive normal force.
+        accel = (
+            env.squat_amp * (math.tau * env.squat_freq).square() * env.squat_phase.cos()
+        )
+        loads = self.foot_load * (1.0 + accel / GRAVITY).clamp_min(0.0)
+        # Counter the target vertical ground reactions with -J_z.T @ F_z.
         thigh, calf = env._thigh_actuators, env._calf_actuators
         env.tau_ff.zero_()
-        env.tau_ff[:, self.hips] = -self.foot_load * self.hip_lever
-        env.tau_ff[:, thigh] = self.foot_load * env._nominal_foot_x
+        env.tau_ff[:, self.hips] = -loads * self.hip_lever
+        env.tau_ff[:, thigh] = loads * env._nominal_foot_x
         env.tau_ff[:, calf] = (
-            -self.foot_load
+            -loads
             * env.cfg.reward_settings.calf_length
             * (posture[:, thigh] + posture[:, calf]).sin()
         )
@@ -195,13 +220,53 @@ def bottom_async(t, y, freq, beats):
     return np.array(out)
 
 
-def summarize(trace, dt, i, freq, amp):
+def bottom_async_v2(t, y, freq, beats, dt):
+    """Find individual minima on a locally smoothed, equally sampled trace."""
+    # A centered Hann kernel spans half a period. Valid convolution uses
+    # measured context on both sides and never wraps the ends of the trace.
+    radius = math.ceil(0.25 / (freq * dt))
+    offsets = np.arange(-radius, radius + 1) * (4 * freq * dt)
+    weights = np.where(np.abs(offsets) < 1, 0.5 + 0.5 * np.cos(np.pi * offsets), 0)
+    if len(y) < len(weights) + 2 or not np.isfinite(y).all():
+        return np.array([])
+    smooth = np.convolve(y - y.mean(), weights / weights.sum(), mode="valid")
+    times = t[radius:-radius]
+    out = []
+    for beat in beats:
+        lower, upper = beat - 0.5 / freq, beat + 0.5 / freq
+        candidates = np.flatnonzero(
+            (times >= lower - dt / 2) & (times <= upper + dt / 2)
+        )
+        if candidates.size == 0:
+            continue
+        k = candidates[np.argmin(smooth[candidates])]
+        if not 0 < k < len(smooth) - 1:
+            continue
+        left, middle, right = smooth[k - 1 : k + 2]
+        curvature = left - 2 * middle + right
+        if curvature <= 0 or middle > min(left, right):
+            continue
+        minimum = times[k] + 0.5 * dt * (left - right) / curvature
+        if lower <= minimum < upper:
+            out.append(minimum - beat)
+    return np.array(out)
+
+
+def summarize(trace, dt, i, freq, amp, protocol=PROTOCOL):
     t = (np.arange(len(trace["h"])) + 1) * dt  # state after step k
     start = STAND_S + RAMP_S + SKIP_CYCLES / freq
     first = math.ceil((start - STAND_S) * freq + 0.5)
     beats = STAND_S + np.arange(first, 10_000) / freq
     beats = beats[beats + 0.5 / freq <= t[-1]]
-    win = t >= beats[0] - 0.5 / freq
+    v2 = protocol == PROTOCOL_V2
+    if v2 and not len(beats):
+        # Timing requires complete beat windows. Still screen safety for
+        # short runs over the available post-ramp samples (or the whole run).
+        win = t > STAND_S + RAMP_S
+        if not win.any():
+            win = np.ones_like(t, dtype=bool)
+    else:
+        win = t >= beats[0] - 0.5 / freq
     w = 2 * np.pi * freq
     x = np.column_stack(
         [
@@ -212,8 +277,23 @@ def summarize(trace, dt, i, freq, amp):
     )
     (c, a, b), *_ = np.linalg.lstsq(x, trace["h"][win, i], rcond=None)
     gain, lag = math.hypot(a, b) / amp, math.atan2(-b, -a)
-    asyn = bottom_async(t[win], trace["h"][win, i], freq, beats)
-    r_lock = float(abs(np.mean(np.exp(1j * 2 * np.pi * asyn * freq))))
+    if v2:
+        steady = t >= STAND_S + RAMP_S
+        asyn = (
+            bottom_async_v2(t[steady], trace["h"][steady, i], freq, beats, dt)
+            if len(beats) >= 2 and gain >= 0.5
+            else np.array([])
+        )
+        phase_valid = len(asyn) >= 2 and len(asyn) == len(beats)
+    else:
+        asyn = bottom_async(t[win], trace["h"][win, i], freq, beats)
+        phase_valid = bool(gain >= 0.5)
+    timing_available = not v2 or phase_valid
+    r_lock = (
+        float(abs(np.mean(np.exp(1j * 2 * np.pi * asyn * freq))))
+        if timing_available
+        else None
+    )
     margin = trace["margin"][win, i].min(axis=0)
     speed = trace["speed"][win, i].max(axis=0)
     torque = trace["torque"][win, i].max(axis=0)
@@ -224,8 +304,8 @@ def summarize(trace, dt, i, freq, amp):
         "n_beats": len(asyn),
         "gain": gain,
         "lag_ms": 1000 * lag / w,
-        "mean_async_ms": 1000 * float(asyn.mean()),
-        "async_sd_ms": 1000 * float(asyn.std()),
+        "mean_async_ms": 1000 * float(asyn.mean()) if timing_available else None,
+        "async_sd_ms": 1000 * float(asyn.std()) if timing_available else None,
         "phase_lock_R": r_lock,
         "nrmse": math.sqrt(max(0.0, 1 + gain**2 - 2 * gain * math.cos(lag))),
         "survived": bool(not trace["term"][:, i].any()),
@@ -238,9 +318,10 @@ def summarize(trace, dt, i, freq, amp):
         "peak_loaded_foot_speed_m_s": float(trace["slip"][win, i].max()),
     }
     # Bottom timing and R are only meaningful when the robot actually squats.
-    m["phase_metrics_valid"] = bool(gain >= 0.5)
+    m["phase_metrics_valid"] = phase_valid
     m["sync_pass"] = bool(
-        CRITERIA["gain"][0] <= gain <= CRITERIA["gain"][1]
+        timing_available
+        and CRITERIA["gain"][0] <= gain <= CRITERIA["gain"][1]
         and abs(m["mean_async_ms"]) <= CRITERIA["abs_mean_async_ms"]
         and m["async_sd_ms"] <= CRITERIA["async_sd_ms"]
         and r_lock >= CRITERIA["phase_lock_R"]
@@ -253,7 +334,36 @@ def summarize(trace, dt, i, freq, amp):
         and torque.max() <= CRITERIA["peak_torque_over_limit"]
         and m["min_foot_force_over_weight"] >= CRITERIA["min_foot_force_over_weight"]
     )
+    if v2:
+        m["n_expected_beats"] = len(beats)
+        if not len(beats):
+            m.update(gain=None, lag_ms=None, nrmse=None)
     return m
+
+
+def trial_conditions(env):
+    """Record the realized reset and physics draws in simulation batch order."""
+    dr = env.domain_randomizer
+    parameters = {
+        "root_state": env.root_states,
+        "dof_pos": env.dof_pos,
+        "contact_friction": dr.contact_friction,
+        "link_mass_scale": dr.link_mass_scale,
+        "p_gains": env.p_gains,
+        "d_gains": env.d_gains,
+        "p_gain_scale": dr.episode_scale("p_gains"),
+        "d_gain_scale": dr.episode_scale("d_gains"),
+    }
+    return {
+        "control_dt_s": env.dt,
+        "physics_dt_s": float(env._backend._mjm.opt.timestep),
+        "joint_names": list(env.robot_layout.dof_names),
+        "body_names": list(env.robot_layout.body_names),
+        "batch": {
+            name: values.cpu().tolist() if values is not None else None
+            for name, values in parameters.items()
+        },
+    }
 
 
 def main():
@@ -272,6 +382,12 @@ def main():
     parser.add_argument("--dr", action="store_true", help="keep the config's DR")
     parser.add_argument("--replicas", type=int, default=1)
     parser.add_argument("--seed", type=int, default=123)
+    parser.add_argument(
+        "--protocol",
+        choices=("v1", "v2", "both"),
+        default="v1",
+        help="both scores the same rollout and appends .v1/.v2 to the output stem",
+    )
     parser.add_argument("--output", type=Path, default=None)
     args = parser.parse_args()
     if args.controller == "ppo" and args.load_run is None:
@@ -315,6 +431,7 @@ def main():
         )
     env = task_registry.make_env(args.task, env_cfg, "cpu", True, "mujoco")
     try:
+        conditions = trial_conditions(env) if args.protocol != "v1" else None
         runner = None
         if path is not None:
             runner = task_registry.make_alg_runner(env, train_cfg)
@@ -326,23 +443,16 @@ def main():
     finally:
         env._backend.close()
 
-    results = [summarize(trace, dt, i, f, a) for i, (f, a) in enumerate(cells)]
-    trained = set(env_cfg.commands.squat_freqs)
-    for m in results:
-        m["trained_freq"] = m["freq_hz"] in trained
     report_dir = Path(GYM_ROOT_DIR, "logs", f"{experiment}_eval")
     if path is None:
         report_dir /= "ik-pd"
         if args.load_run is not None:
             report_dir /= train_cfg.runner.load_run
-        filename = f"{PROTOCOL}.json"
+        suffix = ""
     else:
         report_dir /= path.parent.name
-        filename = f"{PROTOCOL}_{path.stem}.json"
-    output = args.output or report_dir / filename
-    output.parent.mkdir(parents=True, exist_ok=True)
+        suffix = f"_{path.stem}"
     report = {
-        "protocol": PROTOCOL,
         "task": args.task,
         "controller": args.controller,
         "config_source": (
@@ -356,22 +466,55 @@ def main():
             ["git", "rev-parse", "HEAD"], text=True
         ).strip(),
         "worktree": subprocess.check_output(["git", "status", "--short"], text=True),
-        "arguments": vars(args) | {"output": str(output)},
-        "criteria": CRITERIA,
-        "results": results,
     }
-    output.write_text(json.dumps(report, indent=1) + "\n")
-    for m in results:
-        print(
-            f"f={m['freq_hz']:5.3f} A={m['amp_m']:.2f} "
-            f"trained={m['trained_freq']!s:5} gain={m['gain']:.2f} "
-            f"async={m['mean_async_ms']:+6.0f}±{m['async_sd_ms']:3.0f} ms "
-            f"R={m['phase_lock_R']:.2f} sync={m['sync_pass']!s:5} "
-            f"safe={m['safety_pass']!s:5} tilt={m['max_tilt_deg']:4.1f} "
-            f"4feet={m['frac_steps_all_feet_down']:.2f} "
-            f"minFz/W={m['min_foot_force_over_weight']:.2f}"
+    arguments = {k: v for k, v in vars(args).items() if k != "protocol"}
+    protocols = {"v1": PROTOCOL, "v2": PROTOCOL_V2}
+    versions = protocols if args.protocol == "both" else (args.protocol,)
+    trained = set(env_cfg.commands.squat_freqs)
+    for version in versions:
+        protocol = protocols[version]
+        output = args.output or report_dir / f"{protocol}{suffix}.json"
+        if args.output is not None and args.protocol == "both":
+            output = output.with_name(f"{output.stem}.{version}{output.suffix}")
+        results = [
+            summarize(trace, dt, i, f, a, protocol) for i, (f, a) in enumerate(cells)
+        ]
+        for i, m in enumerate(results):
+            m["trained_freq"] = m["freq_hz"] in trained
+            if version == "v2":
+                m["replica"] = i % args.replicas
+        scored = (
+            {"protocol": protocol}
+            | report
+            | {
+                "arguments": arguments | {"output": str(output)},
+                "criteria": CRITERIA,
+                "results": results,
+            }
         )
-    print(json.dumps({"output": str(output)}))
+        if version == "v2":
+            scored["trial_conditions"] = conditions
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(json.dumps(scored, indent=1) + "\n")
+        if args.protocol != "v1":
+            print(protocol)
+        for m in results:
+            timing = (
+                f"{m['mean_async_ms']:+6.0f}±{m['async_sd_ms']:3.0f} ms "
+                f"R={m['phase_lock_R']:.2f}"
+                if m["mean_async_ms"] is not None
+                else "unavailable"
+            )
+            gain = f"{m['gain']:.2f}" if m["gain"] is not None else "unavailable"
+            print(
+                f"f={m['freq_hz']:5.3f} A={m['amp_m']:.2f} "
+                f"trained={m['trained_freq']!s:5} gain={gain} "
+                f"async={timing} sync={m['sync_pass']!s:5} "
+                f"safe={m['safety_pass']!s:5} tilt={m['max_tilt_deg']:4.1f} "
+                f"4feet={m['frac_steps_all_feet_down']:.2f} "
+                f"minFz/W={m['min_foot_force_over_weight']:.2f}"
+            )
+        print(json.dumps({"output": str(output)}))
 
 
 if __name__ == "__main__":

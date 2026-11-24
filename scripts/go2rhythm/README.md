@@ -72,13 +72,18 @@ For an IK/PD baseline to be comparable with C and B′:
 - **Single seed.** These are single-seed results; multi-seed and deployment-matched retraining
   (gate G0) are still to do.
 
-Known limitations of protocol v1 (unchanged, since baselines depend on it):
+Known limitations of protocol v1, which remains the default:
 - **Timing resolution.** Squat-bottom times are `argmin` on 20 ms samples, so cells whose beats
   fall on the grid show "+0 ± 0 ms". The demo tools in this folder refine bottoms with a
   parabola fit.
-- **Slow tempos.** At 0.5–0.625 Hz every policy fails sync on bottom-time SD (≈ 55 ms). The
-  16 s window holds only about 5 beats, and the FFT band-pass has edge effects. Read it as a
-  protocol limitation.
+- **Slow tempos.** The FFT band-pass wraps a partial cycle at the end of the window and can
+  produce tens of milliseconds of timing variation even on a perfect sinusoid. Exact outcomes
+  depend on where the sampled minima fall and how much of the partial cycle is retained.
+
+Use `--protocol v2` to score individual minima after local zero-phase smoothing and sub-sample
+interpolation. Use `--protocol both` for paired reports from a single simulation. Compare one
+protocol at a time. The [IK/PD evaluation handoff](../../docs/ikpd-baseline-handoff.md) records
+the matched comparisons and the v2 timing rules.
 
 ### Reproduce
 
@@ -105,7 +110,7 @@ gitignored. Videos need `ffmpeg` on PATH (or `--ffmpeg PATH` / `FFMPEG=...`).
 
 | File | Purpose |
 |---|---|
-| `render_metronome_demo.py` | Video of a policy following a metronome (60 → 90 BPM, ±5 cm) with overlays, measured timing and a click track. `--preview DIR` writes a few frames instead. |
+| `render_metronome_demo.py` | Video of PPO or `--controller ik-pd` following a metronome (60 → 90 BPM, ±5 cm) with overlays, measured timing and a click track. `--preview DIR` writes a few frames instead. |
 | `render_music_demo.py` | Video of a policy squatting to music, driven by a beat map; `--causal` emulates a live beat tracker; `--metrics_only` skips the video. |
 | `beat_map.py` | Offline beat tracking of any audio file with librosa (run through `uv run --no-project --with librosa`; not a project dependency). |
 | `make_test_track.py` | Synthetic drum-and-bass test track with known beats (100 → 124 BPM jump). |

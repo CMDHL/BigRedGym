@@ -445,9 +445,10 @@ uv run --frozen scripts/evaluate_go2rhythm.py --controller ik-pd \
   --freqs 0.75,1.0,1.25 --amps 0.02,0.04,0.06 --output logs/ik-pd.json
 ```
 
-The baseline tracks standing IK targets with the task's joint PD gains. It uses
-the gravity projection to level the stance and estimates static support torques
-from the nominal robot geometry and masses. It shares the beat schedule,
+The baseline tracks standing IK positions and velocities with the task's joint
+PD gains. It uses the gravity projection to level the stance and computes
+support torques from the nominal stance, masses, and commanded squat
+acceleration. It shares the beat schedule,
 physics, and JSON metrics with PPO. Give the baseline the same `--task` and
 `--load_run RUN` as the PPO evaluation to use the run's saved environment config.
 
@@ -460,21 +461,27 @@ even when `--advance_s` advances a controller's input.
 
 With the default 16 s steady segment, the v1 timing filter reports more than
 30 ms of squat-bottom timing variation at 0.4, 0.5, and 0.625 Hz even for an
-ideal sampled sinusoid. Low-frequency pass rates depend on the scored window.
+ideal sampled sinusoid. The default remains v1. Use `--protocol v2` for local
+zero-phase smoothing and sub-sample bottom times, or `--protocol both` to score
+one rollout twice. With `--output logs/ik-pd.json`, `both` writes
+`logs/ik-pd.v1.json` and `logs/ik-pd.v2.json`. Compare reports within a protocol.
 
 ### Go2Rhythm tempo-switch recording
 
-The recorder uses the current IK/PD controller, with a 4 cm command and a
-beat-aligned switch from 60 to 90 BPM at 10 s. It writes an MP4 with a
-metronome and measured height, tilt, and foot contacts, plus a JSON report
-under `logs/go2rhythm_eval/ik-pd/video/`.
+The shared recorder uses a 5 cm command and a beat-aligned switch from 60 to
+90 BPM at 11 s. It writes an MP4 with a metronome and height and contact
+overlays, plus a JSON report under `logs/go2rhythm_media/`.
 
 ```bash
-uv run --frozen --with imageio-ffmpeg python -m scripts.render_go2rhythm_video
+uv run --frozen --with imageio-ffmpeg python scripts/go2rhythm/render_metronome_demo.py \
+  --controller ik-pd --load_run Nov23_15-32-46_stance_v6
 ```
 
-Pass `--load_run RUN` and optionally `--checkpoint N` to make the same
-recording with Policy C. `--output PATH.mp4` selects the destination.
+With IK/PD, `--load_run` selects the saved stance config and can be omitted to
+use the current task config. Use `--controller ppo --load_run RUN` for Policy C
+or add `--task go2rhythm_reactive --advance_s 0.013` for B′ with advance.
+`--out PATH.mp4` selects the destination. The earlier 4 cm demo remains
+available via `python -m scripts.render_go2rhythm_video`.
 
 ## Notes
 
