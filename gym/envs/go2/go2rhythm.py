@@ -111,6 +111,16 @@ class Go2Rhythm(Go2Height):
         loads = self.contact_forces[:, self.feet_indices, 2]
         return loads > self.cfg.reward_settings.foot_contact_threshold
 
+    def _reward_orientation(self):
+        """Level base: 2 when flat, each tilt component normalized by orientation_scale.
+
+        Go2Trot's exp(-g^2 / 0.25) cost only 6 % at a 7 deg pitch, which
+        stance_v5 kept. The linear term keeps a slope at large tilts.
+        """
+        scale = self.cfg.reward_settings.orientation_scale
+        error = self.projected_gravity[:, :2] / scale
+        return (torch.exp(-error.square()) - 0.2 * error.abs()).sum(dim=1)
+
     def _reward_stance_contact(self):
         """1 only while all four feet carry load: a stationary squat never lifts.
 
@@ -123,7 +133,8 @@ class Go2Rhythm(Go2Height):
         """Feet under their thigh joints, at the IK posture's fore-aft offset.
 
         Measured in the base frame; 1 at the nominal placement, falling off
-        over foot_placement_sigma.
+        over foot_placement_sigma. The linear term keeps a slope far away:
+        stance_v3's front feet sat 0.26 m off, where the Gaussian is flat.
         """
         rel = (
             self._rigid_body_pos[:, self.feet_indices]
@@ -133,7 +144,8 @@ class Go2Rhythm(Go2Height):
         rel = quat_rotate_inverse(quat, rel)
         err_sq = (rel[..., 0] - self._nominal_foot_x).square() + rel[..., 1].square()
         sigma = self.cfg.reward_settings.foot_placement_sigma
-        return torch.exp(-err_sq / sigma**2).mean(dim=1)
+        error = err_sq.sqrt() / sigma
+        return (torch.exp(-error.square()) - 0.2 * error).mean(dim=1)
 
     def _reward_foot_slip(self):
         """Penalize the squared horizontal speed [m^2/s^2] of loaded feet."""

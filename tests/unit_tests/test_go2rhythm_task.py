@@ -184,3 +184,47 @@ def test_checkpoint_free_evaluation_uses_shared_metrics(monkeypatch, tmp_path):
     assert result["sync_pass"]
     assert result["safety_pass"]
     assert result["frac_steps_all_feet_down"] > 0.95
+
+
+def test_foot_placement_keeps_a_slope_far_from_nominal(task):
+    # The reset base is level and unrotated, so world x is base x.
+    nominal = task._rigid_body_pos.clone()
+    values = []
+    for shift in (0.2, 0.3, 0.4):
+        task._rigid_body_pos[:] = nominal
+        task._rigid_body_pos[:, task.feet_indices, 0] += shift
+        values.append(task._reward_foot_placement())
+    task._rigid_body_pos[:] = nominal
+    assert torch.all(values[0] > values[1]) and torch.all(values[1] > values[2])
+    assert torch.all(values[2] < 0)
+
+
+def test_orientation_reward_penalizes_a_few_degrees_of_tilt(task):
+    flat = task._reward_orientation()
+    torch.testing.assert_close(flat, torch.full_like(flat, 2.0), atol=1e-3, rtol=0)
+    level = task.projected_gravity.clone()
+    values = []
+    for deg in (3.0, 7.0, 15.0):
+        rad = math.radians(deg)
+        task.projected_gravity[:] = torch.tensor([math.sin(rad), 0.0, -math.cos(rad)])
+        values.append(task._reward_orientation())
+    task.projected_gravity[:] = level
+    assert torch.all(values[0] > 1.7)  # small tilts stay cheap
+    assert torch.all(values[1] < 1.2)  # stance_v5's 7 deg pitch costs over 40 %
+    assert torch.all(values[2] < values[1])
+
+
+def test_reset_spawns_with_the_feet_on_the_ground(task):
+    foot_z = task._rigid_body_pos[:, task.feet_indices, 2]
+    radius = Go2RhythmCfg.reward_settings.foot_radius
+    assert torch.all(foot_z < radius + 0.01)
+    assert torch.all(foot_z > radius - 0.01)
+
+
+def test_default_stance_puts_the_feet_under_the_thighs_around_the_com(task):
+    feet_x = task._rigid_body_pos[:, task.feet_indices, 0]
+    thigh_x = task._rigid_body_pos[:, task._thigh_bodies, 0]
+    torch.testing.assert_close(feet_x, thigh_x, atol=0.01, rtol=0.0)
+    com_x = float(task._backend._datas[0].subtree_com[1][0])
+    support_center = float(feet_x[0].mean())
+    assert abs(com_x - support_center) < 0.02
