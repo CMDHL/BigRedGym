@@ -192,6 +192,7 @@ def simulate(
             "speed",
             "torque",
             "fz",
+            "foot_grf_world_n",
             "feet",
             "slip",
             "target_rate_sq",
@@ -217,7 +218,8 @@ def simulate(
         if record_pose:
             poses.append(np.stack([data.qpos.copy() for data in env._backend._datas]))
         q = env.dof_pos.index_select(1, act)
-        loads = env.contact_forces[:, env.feet_indices, 2]
+        grf = env.contact_forces.index_select(1, env.feet_indices)
+        loads = grf[:, :, 2]
         foot_speed = env._rigid_body_lin_vel[:, env.feet_indices, :2].norm(dim=2)
         rec["h"].append(env.base_height[:, 0].clone())
         rec["tilt"].append(
@@ -236,9 +238,11 @@ def simulate(
         )
         rec["torque"].append((env.torques.abs() / tau_lim).view(-1, 4, 3).amax(dim=1))
         rec["fz"].append(loads.sum(dim=1) / weight)
+        rec["foot_grf_world_n"].append(grf)
         rec["feet"].append((loads > CONTACT_N).sum(dim=1))
         rec["slip"].append((foot_speed * (loads > CONTACT_N)).amax(dim=1))
     trace = {k: torch.stack(v).cpu().numpy() for k, v in rec.items()}
+    trace["body_weight_n"] = weight.cpu().numpy()
     if record_pose:
         trace["qpos"] = np.stack(poses)
     return trace, dt
@@ -289,14 +293,13 @@ def bottom_async_v2(t, y, freq, beats, dt):
     return np.array(out)
 
 
-def summarize(trace, dt, i, freq, amp, protocol=PROTOCOL):
-    t = (np.arange(len(trace["h"])) + 1) * dt  # state after step k
+def scoring_window(t, freq, protocol):
+    """Return the reference beats and the matching safety sample mask."""
     start = STAND_S + RAMP_S + SKIP_CYCLES / freq
     first = math.ceil((start - STAND_S) * freq + 0.5)
     beats = STAND_S + np.arange(first, 10_000) / freq
     beats = beats[beats + 0.5 / freq <= t[-1]]
-    v2 = protocol == PROTOCOL_V2
-    if v2 and not len(beats):
+    if protocol == PROTOCOL_V2 and not len(beats):
         # Timing requires complete beat windows. Still screen safety for
         # short runs over the available post-ramp samples (or the whole run).
         win = t > STAND_S + RAMP_S
@@ -304,6 +307,13 @@ def summarize(trace, dt, i, freq, amp, protocol=PROTOCOL):
             win = np.ones_like(t, dtype=bool)
     else:
         win = t >= beats[0] - 0.5 / freq
+    return beats, win
+
+
+def summarize(trace, dt, i, freq, amp, protocol=PROTOCOL):
+    t = (np.arange(len(trace["h"])) + 1) * dt  # state after step k
+    beats, win = scoring_window(t, freq, protocol)
+    v2 = protocol == PROTOCOL_V2
     w = 2 * np.pi * freq
     x = np.column_stack(
         [
@@ -401,6 +411,7 @@ def trial_conditions(env):
         "physics_dt_s": float(env._backend._mjm.opt.timestep),
         "joint_names": list(env.robot_layout.dof_names),
         "body_names": list(env.robot_layout.body_names),
+        "foot_names": [env.robot_layout.body_names[i] for i in env.feet_indices],
         "batch": {
             name: values.cpu().tolist() if values is not None else None
             for name, values in parameters.items()

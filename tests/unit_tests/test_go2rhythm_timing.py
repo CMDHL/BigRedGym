@@ -9,6 +9,7 @@ import pytest
 import torch
 
 from scripts import evaluate_go2rhythm as rhythm
+from scripts.go2rhythm.analyze_grf import trial_rows
 from scripts.go2rhythm.evaluate_events import SWITCH_S, Scenario
 
 
@@ -26,6 +27,33 @@ def trace_for(freq, dt, seconds, shift=0.0, amp=0.02):
         "feet": np.full((len(t), 1), 4),
         "slip": np.zeros((len(t), 1)),
     }
+
+
+def test_grf_uses_named_feet_and_force_share(tmp_path):
+    path = tmp_path / "C_nominal_video_a0.04_f1_s123_n1.npz"
+    forces = np.zeros((1000, 1, 4, 3))
+    forces[..., 2] = [12, 30, 52, 6]
+    forces[-2:, 0, 0, 2] = 4
+    meta = {
+        "cells": [[1.0, 0.04]],
+        "dt": 0.02,
+        "arguments": {"dr": False, "seed": 123, "replicas": 1},
+        "conditions": {"foot_names": ["RL_foot", "FL_foot", "FR_foot", "RR_foot"]},
+    }
+    np.savez_compressed(
+        path,
+        metadata=json.dumps(meta),
+        foot_grf_world_n=forces,
+        body_weight_n=[100],
+        fz=forces[..., 2].sum(axis=2) / 100,
+        feet=(forces[..., 2] > rhythm.CONTACT_N).sum(axis=2),
+        term=np.zeros((1000, 1), dtype=bool),
+    )
+    left_hind = next(row for row in trial_rows(path) if row["foot"] == "RL_foot")
+    assert left_hind["mean_fz_bw"] == pytest.approx(0.12, abs=0.0003)
+    assert left_hind["support_share_pct"] == pytest.approx(12, abs=0.03)
+    assert left_hind["loaded_pct"] < 100
+    assert left_hind["longest_unloaded_s"] == 0.04
 
 
 @pytest.mark.parametrize("freq", [0.4, 0.5, 0.625, 0.875, 1.5, 2.25, 3.25])

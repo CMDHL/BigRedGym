@@ -12,7 +12,13 @@ Follow the repository conventions in [the Q2 developer guide](genAI_skills/AGENT
   only files that belong to the change.
 - Use `origin` at the private `HuaijinPeter/BigRedGym` repository for project
   collaboration. Verify the current branch and `git remote get-url --push origin`
-  before publishing. Keep generated videos, reports under `logs/`, and checkpoints local.
+  before publishing.
+- Archive project experiment data, statistics, plots and reports with each handoff.
+  Keep working outputs under `logs/`. Commit compact results under
+  `docs/results/go2rhythm/` and share larger evidence and selected recordings
+  via the private repository's Releases. Record existing release links and the
+  paths and reasons for local-only files. Follow the
+  [results workflow](docs/results/go2rhythm/README.md).
 - Test, commit, and push meaningful progress proactively without waiting for a
   separate request. Use `git push origin HEAD:refs/heads/feature/ikpd-baseline`.
 - When relevant, fetch `origin/feature/rhythm-squat` and inspect Huaijin's changes.

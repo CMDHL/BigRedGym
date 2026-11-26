@@ -11,7 +11,7 @@ from scripts.go2rhythm import media_common as mc
 import numpy as np
 from PIL import Image, ImageDraw
 
-from scripts.evaluate_go2rhythm import CENTER, STAND_S, schedule
+from scripts.evaluate_go2rhythm import CENTER, CONTACT_N, STAND_S, schedule
 from scripts.go2rhythm.evaluate_events import Scenario
 from scripts.go2rhythm.render_metronome_demo import click_track
 from scripts.go2rhythm.run_proposal import DEFAULT_ARMS
@@ -39,10 +39,14 @@ BOLD = mc.font(19, True)
 TITLE = mc.font(23, True)
 
 
-def load(path, replica):
+def load(path, replica, show_grf=False):
     with np.load(path, allow_pickle=False) as data:
         meta = json.loads(str(data["metadata"]))
         arrays = {k: data[k] for k in ("h", "feet", "tilt", "fz", "qpos")}
+        if show_grf:
+            if "foot_grf_world_n" not in data:
+                raise ValueError(f"{path} has no per-foot GRF")
+            arrays["foot_fz"] = data["foot_grf_world_n"][:, :, :, 2]
     if "scenario" in meta:
         i = replica
         row = meta["results"][i]
@@ -95,6 +99,7 @@ def load(path, replica):
         "amp": amp,
         "beats": beats,
         "conditions": selected,
+        "foot_names": condition.get("foot_names"),
         "ref": CENTER - rx_amp * np.cos(phase),
         **{k: v[:, i] for k, v in arrays.items()},
     }
@@ -188,7 +193,26 @@ def draw_metrics(draw, row, j, y0):
         )
 
 
-def render(arms, rows, out, ffmpeg):
+def draw_foot_loads(draw, row, j, y0, scale):
+    for k, name in enumerate(("FL_foot", "FR_foot", "RL_foot", "RR_foot")):
+        value = float(row["foot_fz"][j, row["foot_names"].index(name)])
+        y = y0 + 50 + k * 24
+        highlight = name == "RL_foot"
+        color = TARGET if highlight else TRACE
+        draw.text((659, y - 7), name[:2], fill=color, font=BOLD if highlight else FONT)
+        draw.rectangle((692, y, 804, y + 7), fill="#43536a")
+        width = round(112 * max(0, value) / scale)
+        if width:
+            draw.rectangle((692, y, 692 + width, y + 7), fill=color)
+        draw.text(
+            (814, y - 7),
+            f"{max(0, value):5.1f} N",
+            fill=color if value > CONTACT_N or highlight else "#a8b9ca",
+            font=SMALL,
+        )
+
+
+def render(arms, rows, out, ffmpeg, show_grf=False):
     verify(rows)
     first = rows[0]
     fps = 25
@@ -203,6 +227,9 @@ def render(arms, rows, out, ffmpeg):
     mode = "Dynamics randomized" if first["args"]["dr"] else "Nominal dynamics"
     title = f"{first['hz']:g} Hz" if kind == "fixed" else event_name[kind]
     header = f"{title}   ·   {100 * first['amp']:g} cm   ·   {mode}"
+    scale = max(float(row["foot_fz"].max()) for row in rows) if show_grf else 1.0
+    if show_grf:
+        scale = max(25.0, 25 * np.ceil(scale / 25))
     height = TOP + len(rows) * ROW
     env, _, _ = mc.build_env(
         DEFAULT_ARMS["A"]["load_run"], "go2rhythm", 20, 123, controller="ik-pd"
@@ -219,7 +246,12 @@ def render(arms, rows, out, ffmpeg):
                 draw.text((14, 8), header, font=TITLE, fill=INK)
                 draw.text(
                     (14, 36),
-                    "Shared reference and metronome  ·  B0 retains its gait clock",
+                    (
+                        "Vertical ground reaction force per foot  ·  RL is left hind"
+                        if show_grf
+                        else "Shared reference and metronome  ·  "
+                        "B0 retains its gait clock"
+                    ),
                     font=FONT,
                     fill="#a8b9ca",
                 )
@@ -247,7 +279,10 @@ def render(arms, rows, out, ffmpeg):
                         fill=INK,
                     )
                     draw_trace(draw, row, j, t, y)
-                    draw_metrics(draw, row, j, y)
+                    if show_grf:
+                        draw_foot_loads(draw, row, j, y, scale)
+                    else:
+                        draw_metrics(draw, row, j, y)
                 return np.asarray(image)
 
             with tempfile.TemporaryDirectory() as tmp:
@@ -307,6 +342,9 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--ffmpeg")
     parser.add_argument("--replica", type=int, default=0)
+    parser.add_argument(
+        "--show-grf", action="store_true", help="show named foot forces"
+    )
     inputs = parser.add_mutually_exclusive_group(required=True)
     inputs.add_argument("--traces", nargs="+", metavar="ARM=PATH")
     inputs.add_argument(
@@ -317,6 +355,8 @@ def main():
         help="already synchronized metronome clips with embedded overlays",
     )
     args = parser.parse_args()
+    if args.show_grf and args.clips:
+        parser.error("--show-grf requires rollout traces")
     ffmpeg = mc.find_ffmpeg(args.ffmpeg)
     if not ffmpeg:
         parser.error("ffmpeg is required")
@@ -330,14 +370,16 @@ def main():
         items = [item.split("=", 1) for item in args.traces]
         render(
             [arm for arm, _ in items],
-            [load(Path(path), args.replica) for _, path in items],
+            [load(Path(path), args.replica, args.show_grf) for _, path in items],
             args.out,
             ffmpeg,
+            args.show_grf,
         )
         sources = [path for _, path in items]
-    args.out.with_suffix(".json").write_text(
-        json.dumps({"sources": sources, "replica": args.replica}, indent=2) + "\n"
-    )
+    manifest = {"sources": sources, "replica": args.replica}
+    if args.show_grf:
+        manifest["show_grf"] = True
+    args.out.with_suffix(".json").write_text(json.dumps(manifest, indent=2) + "\n")
     print(args.out)
 
 

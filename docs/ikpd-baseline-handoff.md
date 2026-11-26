@@ -1,5 +1,24 @@
 # Go2Rhythm evaluation handoff
 
+The [results index](results/go2rhythm/README.md) links to the shared tables,
+plots, reports, rollout archives and comparison videos. Use its archive steps
+for each new experiment handoff.
+
+## Per-foot GRF follow-up
+
+At 0.875 Hz and 4 cm, the frozen Go2Height controller's left hind foot was
+above 5 N for 70.0% of the scored window, or 68.9% with command advance.
+Both legacy variants showed an unloading interval of 0.26 s. In the same
+nominal condition B′, B′+adv and C kept all four feet above 5 N in every
+scored sample. The left hind contributed 30.7% of the summed vertical force
+for both reactive variants and 24.7% for C.
+
+The [GRF report](results/go2rhythm/grf-followup/summary.md) records the
+tested range and the higher-tempo load dropouts. The instrumented recording
+is `logs/go2rhythm_media/proposal_v13/fixed_0.875Hz_4cm_per_foot_grf.mp4`.
+For the new trace layout and archive workflow, see the
+[results index](results/go2rhythm/README.md).
+
 ## Proposal v13 campaign
 
 Proposal v13 defines the grids, hypotheses, and readiness gates. The
@@ -209,7 +228,8 @@ uv run --frozen --with imageio-ffmpeg python -m scripts.go2rhythm.render_compari
 
 The renderer also accepts event traces saved with `--record-pose` and
 `--clips` for synchronized metronome videos with their embedded overlays. Each
-comparison has a JSON source manifest. Videos and generated data stay local.
+comparison has a JSON source manifest. The comparison videos and rollout
+archives are indexed with the other [shared results](results/go2rhythm/README.md).
 The three-controller 60→90 BPM stack uses the existing A recording and
 the teammate’s released C clip. The six-controller stacks show 0.875 and
 2.25 Hz at 4 cm, a nominal +20% tempo switch, and the first randomized

@@ -471,8 +471,12 @@ controller. The evaluator drives its height command while preserving its
 2 Hz gait clock and saved Go2Height reset and control parameters. Save one
 rollout with `--trace PATH.npz` and add `--record-pose` to save poses for
 rendering. Reuse it with `--rescore PATH.npz --protocol both --output PATH.json`.
+New traces include `foot_grf_world_n` in time, trial, foot, XYZ order and
+`body_weight_n` for each trial. The metadata names the feet in stored order.
+The legacy `fz` channel is total vertical foot force divided by body weight.
 The [proposal v13 handoff](../docs/ikpd-baseline-handoff.md) records the
-campaign and its matching and validation scope.
+campaign, and the [results workflow](../docs/results/go2rhythm/README.md)
+describes sharing scores and traces.
 
 ### Go2Rhythm tempo-switch recording
 
@@ -493,6 +497,8 @@ available via `python -m scripts.render_go2rhythm_video`.
 
 `scripts.go2rhythm.render_comparison` stacks synchronized metronome clips
 or renders saved poses with a shared metronome and matching telemetry overlays.
+Use `--show-grf` with pose traces that include per-foot GRF to display each
+foot's vertical force in Newtons.
 
 ## Notes
 
