@@ -21,6 +21,7 @@ class_dict = {
     "Go2": ".go2.go2",
     "Go2Trot": ".go2.go2trot",
     "Go2Height": ".go2.go2height",
+    "Go2Rhythm": ".go2.go2rhythm",
 }
 
 config_dict = {
@@ -38,6 +39,7 @@ config_dict = {
     "Go2Cfg": ".go2.go2_config",
     "Go2TrotCfg": ".go2.go2trot_config",
     "Go2HeightCfg": ".go2.go2height_config",
+    "Go2RhythmCfg": ".go2.go2rhythm_config",
 }
 
 runner_config_dict = {
@@ -55,6 +57,8 @@ runner_config_dict = {
     "Go2RunnerCfg": ".go2.go2_config",
     "Go2TrotRunnerCfg": ".go2.go2trot_config",
     "Go2HeightRunnerCfg": ".go2.go2height_config",
+    "Go2RhythmRunnerCfg": ".go2.go2rhythm_config",
+    "Go2RhythmReactiveRunnerCfg": ".go2.go2rhythm_config",
 }
 
 task_dict = {
@@ -92,6 +96,12 @@ task_dict = {
     "go2": ["Go2", "Go2Cfg", "Go2RunnerCfg"],
     "go2trot": ["Go2Trot", "Go2TrotCfg", "Go2TrotRunnerCfg"],
     "go2height": ["Go2Height", "Go2HeightCfg", "Go2HeightRunnerCfg"],
+    "go2rhythm": ["Go2Rhythm", "Go2RhythmCfg", "Go2RhythmRunnerCfg"],
+    "go2rhythm_reactive": [
+        "Go2Rhythm",
+        "Go2RhythmCfg",
+        "Go2RhythmReactiveRunnerCfg",
+    ],
 }
 
 
