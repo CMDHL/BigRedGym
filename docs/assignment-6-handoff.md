@@ -4,85 +4,71 @@
 `HuaijinPeter`). Professor Heim approved the switch from walk-to-crouch
 transitions to beat-synchronized squatting on a standing Go2.
 
-## Branch and deliverables
+## Submission and contribution history
 
-- Review [dev](https://github.com/HuaijinPeter/BigRedGym/tree/dev).
-  It starts from `origin/feature/ikpd-baseline` at `1885eb6`, which contains
-  `origin/feature/rhythm-squat` at `2b176a9`, and incorporates upstream
-  `main` at `50b6c61` with the course wireless deployment stack.
-  `origin/main` at `5dca96b` retains the earlier walk-to-crouch submission.
-- The [team script](../go2_deploy/custom_implementation/zm73_hh833.py)
-  provides both stance-v6 PPO configs. The [hardware notes](go2rhythm-hardware.md)
-  give checkpoint paths, observation layout, action scaling, PD settings,
-  the command schedule and the offline bundle commands. Both `model_1000.pt`
-  checkpoints exported to TorchScript on CPU from their saved run snapshots.
-  Both passed the observation, actor output and joint-target comparison
-  against MuJoCo at 50 Hz. The hardware notes record the results.
-- The [one-page proposal PDF](rhythm_squatting_proposal_v13.pdf) was rendered
-  from the checked-in [v13 Markdown](rhythm_squatting_proposal_v13.md).
-  The [simulation archive](results/go2rhythm/README.md) includes the readiness
-  evidence, and the [stance-v6 release](https://github.com/HuaijinPeter/BigRedGym/releases/tag/go2rhythm-stance_v6)
-  contains a simulation screen recording and the checkpoints.
-- The [draft PR body, old-PR comment and EdStem text](assignment-6-rhythm-draft.md)
-  are ready for the new draft URL. The original draft is
-  [LampLighterLab/BigRedGym #23](https://github.com/LampLighterLab/BigRedGym/pull/23),
-  from `CMDHL:assignment-6-training-free-composition` to upstream `main`.
+- [Assignment 6 Draft PR #40](https://github.com/LampLighterLab/BigRedGym/pull/40)
+  is open against `LampLighterLab/BigRedGym:main`. Its head is
+  `CMDHL:assignment-6-rhythm-squat` because the public team repository is
+  standalone. The fork branch starts with a snapshot of the submitted team
+  tree, credited to both contributors.
+- [Original PR #23](https://github.com/LampLighterLab/BigRedGym/pull/23) was
+  the walk-to-crouch draft. The
+  [comment on #23](https://github.com/LampLighterLab/BigRedGym/pull/23#issuecomment-7387515694)
+  and the
+  [comment on #40](https://github.com/LampLighterLab/BigRedGym/pull/40#issuecomment-7387516491)
+  document the approved topic change and link to each other’s PRs.
+- The public [team repository](https://github.com/HuaijinPeter/BigRedGym)
+  holds the [full project history](https://github.com/HuaijinPeter/BigRedGym/commits/dev/),
+  including [Huaijin’s PPO and music-following commits](https://github.com/HuaijinPeter/BigRedGym/commits/feature/rhythm-squat/)
+  and [Zoey’s IK/PD baseline and evaluation commits](https://github.com/HuaijinPeter/BigRedGym/commits/feature/ikpd-baseline/).
+- [Team main](https://github.com/HuaijinPeter/BigRedGym/tree/main) is the
+  default branch for the rhythm-squat project.
+  [Team dev](https://github.com/HuaijinPeter/BigRedGym/tree/dev) is the branch
+  linked in the course materials and hardware booking notes. The earlier
+  walk-to-crouch snapshot is on
+  [archive/walk-to-crouch](https://github.com/HuaijinPeter/BigRedGym/tree/archive/walk-to-crouch)
+  at `5dca96b`.
 
-## Course requirements and readiness
+## Deliverables and hardware readiness
 
-[Assignment 6](https://github.com/LampLighterLab/MAE5110CodeAssignments/blob/main/assignments/assignment_6.md)
-requires a proposal PDF up to two pages with testable outcome criteria,
-separate simulation/hardware and sim-to-real assessments, a Draft PR to
-upstream BigRedGym, and an EdStem post with the report, work-in-progress
-screen recording, PR link and readiness evaluation. Notify staff for review.
-Hardware booking requires at least 72 hours' notice, both full names and
-NetIDs, the dev URL, checkpoint and implementation notes, and a group-named
-Python file using the [current CustomConfig template](https://github.com/LampLighterLab/BigRedGym/blob/go2-wireless-deployment/go2_deploy/custom_implementation/go2trot_base.py).
+- [Proposal v13 PDF](rhythm_squatting_proposal_v13.pdf) and
+  [proposal source](rhythm_squatting_proposal_v13.md).
+- [Simulation assessment](results/go2rhythm/README.md) and
+  [stance-v6 release](https://github.com/HuaijinPeter/BigRedGym/releases/tag/go2rhythm-stance_v6)
+  with the checkpoints and simulation recording.
+- [Group deployment script](../go2_deploy/custom_implementation/zm73_hh833.py)
+  and [hardware notes](go2rhythm-hardware.md). Both released checkpoints
+  exported to TorchScript and matched MuJoCo observations, actor outputs,
+  and joint targets at 50 Hz in the offline validation.
+- [EdStem submission copy](assignment-6-rhythm-draft.md) with the verified
+  Draft PR URL and recording link.
 
-The released C and B′+adv policies passed the simulation joint sync/safety
-screen in all 60 trials per readiness cell at 0.75, 1.0 and 1.25 Hz and at
-2 and 3 cm. The simulation results reflect one training seed per policy.
-The first deployment profile is a 0.75 Hz, 1 cm supervised suspended trial.
-Physical validation, actual motor limits and timing, and staff approval
-remain pending. Later tempo changes and music playback need their own
-approved deployment profile. The IK/PD baseline remains in simulation.
+C and B′+adv passed 60/60 joint synchronization and safety trials per
+simulation readiness cell at 0.75, 1.0 and 1.25 Hz and at 2 and 3 cm, with
+one training seed per policy. The first hardware profile is a 0.75 Hz,
+1 cm supervised suspended trial. Staff approval and physical testing,
+including motor limits and timing, are pending. Later tempo changes and
+music playback need a separate hardware profile. The IK/PD baseline was
+evaluated in simulation.
+
+## Remaining course steps
+
+1. Post or update the [EdStem project discussion](https://edstem.org/us/courses/103446/discussion)
+   with the proposal, simulation recording, readiness findings, and
+   [Draft PR #40](https://github.com/LampLighterLab/BigRedGym/pull/40).
+   These materials are required by
+   [Assignment 6](https://github.com/LampLighterLab/MAE5110CodeAssignments/blob/main/assignments/assignment_6.md).
+2. Notify course staff for the hardware dry run. Book at least 72 hours
+   ahead and supply both names and NetIDs, the
+   [dev branch URL](https://github.com/HuaijinPeter/BigRedGym/tree/dev),
+   and the [checkpoint and implementation notes](go2rhythm-hardware.md).
+   The group-named script uses the
+   [current CustomConfig template](https://github.com/LampLighterLab/BigRedGym/blob/go2-wireless-deployment/go2_deploy/custom_implementation/go2trot_base.py).
 
 ## Publication review
 
-The private repository's branch and tag history was searched with
-Gitleaks 8.30.1. The existing 15 release assets were matched to GitHub's
-SHA-256 digests, and release archives and the 20 existing Actions log
-archives were scanned. No credential signatures were reported. The tracked
-`.env.vsim` file contains relative configuration paths. A historical W&B
-config contains an entity and project name.
-
-Historical project commits and three checkpoint archives
-(`go2rhythm_stance_v6.zip`, `go2height_height_v1.zip`,
-and `go2trot_trot_v1.zip`) include absolute local paths. The owner should
-review those paths and contributor metadata before publication, including
-history on `main`, the feature branches and tags. Current `dev` files use
-relative or home-relative paths. Zoey has three local replacement ZIPs that
-remove personal paths and preserve checkpoint bytes. Prior Actions logs also
-become visible when the repository goes public. Raw audit files are local
-and excluded from the branch. The current branch has no training logs,
-generated policy bundles or raw private audit reports.
-
-## Owner actions
-
-1. Complete the publication review above, then make
-   `HuaijinPeter/BigRedGym` public. The current account has push access
-   and lacks repository admin access. See [GitHub's visibility guide](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/setting-repository-visibility).
-2. Open a **Draft** PR to `LampLighterLab/BigRedGym:main` using the prepared
-   body. GitHub reports the development repository as a standalone
-   repository. Use a fork in upstream's network for the PR head. Huaijin
-   can push the approved `dev` commit to a different-named public fork,
-   or coordinate with Zoey to push it to the existing verified upstream
-   fork `CMDHL/BigRedGym` as a new branch such as `assignment-6-rhythm-squat`.
-   See [GitHub's PR-from-fork guide](https://docs.github.com/en/pull-requests/how-tos/create-pull-requests/creating-a-pull-request-from-a-fork).
-3. Add the new PR URL to the comment draft and post it under
-   [the original PR](https://github.com/LampLighterLab/BigRedGym/pull/23).
-   Confirm that both PRs link to each other.
-4. Post or update the [EdStem project discussion](https://edstem.org/us/courses/103446/discussion)
-   with the proposal and simulation recording, the readiness findings and
-   the new Draft PR link. Notify course staff and book the supervised test
-   at least 72 hours ahead once staff can review the branch and checkpoint.
+The pre-publication scan found no credential signatures in the branch and
+tag history, release archives, and Actions logs reviewed. Older commits
+and three checkpoint archives contain local machine paths. Zoey prepared
+local ZIP replacements with those paths removed and checkpoint bytes
+preserved. Huaijin can review the replacements for the existing releases.

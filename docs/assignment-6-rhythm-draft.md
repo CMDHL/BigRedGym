@@ -2,9 +2,9 @@
 
 ## Draft PR title
 
-[DRAFT] MAE 5110 rhythm-synchronized Go2 squatting
+MAE 5110 rhythm-synchronized Go2 squatting
 
-## Draft PR body
+## Published Draft PR body
 
 Professor Heim approved our change from walk-to-crouch transitions to
 rhythm-synchronized squatting in place. We are Zoey Mo (zm73) and Huaijin Hu
@@ -32,14 +32,15 @@ physical Go2 validation remain pending.
 - [Hardware deployment and checkpoint instructions](https://github.com/HuaijinPeter/BigRedGym/blob/dev/docs/go2rhythm-hardware.md)
 - [Phase-conditioned simulation recording](https://github.com/HuaijinPeter/BigRedGym/releases/download/go2rhythm-stance_v6/go2rhythm_stance_v6_C_metronome_sim.mp4)
 
-## Comment for original PR #23
+## Team repository and contribution history
 
-Professor Heim approved our project change from walk-to-crouch transitions
-to rhythm-synchronized squatting on a standing Go2. Our revised Assignment 6
-proposal, simulation assessment and deployment work are in [the new draft
-PR](NEW_DRAFT_PR_URL). Please use that draft for the revised project.
+The public [HuaijinPeter/BigRedGym team repository](https://github.com/HuaijinPeter/BigRedGym) holds our original development work. This draft uses a single snapshot from Zoey’s course fork so GitHub can target the upstream course repository. The team repo preserves the [full rhythm project commit history](https://github.com/HuaijinPeter/BigRedGym/commits/dev/), including [Huaijin’s PPO and music-following work](https://github.com/HuaijinPeter/BigRedGym/commits/feature/rhythm-squat/) and [Zoey’s baseline and evaluation work](https://github.com/HuaijinPeter/BigRedGym/commits/feature/ikpd-baseline/).
 
-## EdStem update to prepare with the new PR URL
+## Published comment on original PR #23
+
+Professor Heim approved our switch from walk-to-crouch transitions to rhythm-synchronized squatting on a standing Go2. Please use [the revised Assignment 6 draft](https://github.com/LampLighterLab/BigRedGym/pull/40) for the current proposal, simulation results, and deployment notes.
+
+## EdStem update
 
 **Rhythm-synchronized squatting on a standing Go2**
 
@@ -62,7 +63,7 @@ the deployment match and approval for a supervised suspended trial.
 
 [Proposal v13](https://github.com/HuaijinPeter/BigRedGym/blob/dev/docs/rhythm_squatting_proposal_v13.pdf) ·
 [Simulation assessment and readiness evidence](https://github.com/HuaijinPeter/BigRedGym/blob/dev/docs/results/go2rhythm/proposal-v13/summary.md) ·
-[Assignment 6 Draft PR](NEW_DRAFT_PR_URL)
+[Assignment 6 Draft PR](https://github.com/LampLighterLab/BigRedGym/pull/40)
 
 Attach the [simulation screen recording](https://github.com/HuaijinPeter/BigRedGym/releases/download/go2rhythm-stance_v6/go2rhythm_stance_v6_C_metronome_sim.mp4)
 and paste the [v13 proposal text](rhythm_squatting_proposal_v13.md) into the
