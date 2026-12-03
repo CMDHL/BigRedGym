@@ -795,7 +795,7 @@ Yes, provided the team accepts that the *demonstration* is the easy part and the
 **Run** (about 25 s on CPU; read-only with respect to the repository):
 
 ```bash
-PYTHONDONTWRITEBYTECODE=1 ~/MAE5110/projects/BigRedGym/.venv/bin/python rhythm_probe.py out.json
+PYTHONDONTWRITEBYTECODE=1 ~.venv/bin/python rhythm_probe.py out.json
 ```
 
 Run it from any directory outside the repository. It writes only `out.json`. On 2026-11-19 the checkpoint hash was confirmed and `git status` stayed clean.
@@ -845,7 +845,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-REPO = Path("/home/huaijin/MAE5110/projects/BigRedGym")
+REPO = Path("~/MAE5110/projects/BigRedGym")
 sys.path.insert(0, str(REPO))
 
 import gym.envs  # noqa: E402,F401

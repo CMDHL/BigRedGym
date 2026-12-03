@@ -11,6 +11,7 @@ import pytest
 import torch
 
 from go2_deploy.deploy_config import DeployConfig
+from go2_deploy.state import State
 from go2_deploy.utility import deploy_utility
 from go2_deploy.utility.import_custom_impl import load_custom_impl
 
@@ -194,3 +195,45 @@ def test_existing_lowcmd_receives_permuted_unrestricted_targets_and_scaled_gains
     assert all(motor.kp == controller.cfg.kp * 0.5 for motor in command.motor_cmd[:12])
     assert all(motor.kd == controller.cfg.kd * 0.25 for motor in command.motor_cmd[:12])
     assert all(motor.q == 0.0 for motor in command.motor_cmd[12:])
+
+
+@pytest.mark.parametrize("task_name", ["go2rhythm", "go2rhythm_reactive"])
+def test_stance_v6_observations_and_trial_restart(task_name):
+    impl = load_custom_impl(task_name)
+    cfg = DeployConfig(impl)
+    controller = SimpleNamespace(
+        cfg=cfg,
+        obs_vec_size=cfg.obs_dim(),
+        last_action=torch.zeros(2, 12),
+        _state=State.CUSTOM_CTRL,
+        **impl.get_custom_buffers_dict(),
+    )
+    assert cfg.ctrl_freq == 50
+    assert (cfg.kp, cfg.kd) == (20.0, 0.5)
+    assert not cfg.exp_moving_avg
+
+    # After three 0.75 Hz periods, the reference is at a bottom. The reactive
+    # run samples 13 ms into the next cycle.
+    for tick in range(301):
+        impl.update_custom_buffers(controller, 100.0 + tick / 50)
+    obs = deploy_utility.lowstate_to_obs(controller, _message())
+    if task_name == "go2rhythm":
+        assert obs.shape == (47,)
+        torch.testing.assert_close(obs[42:], torch.tensor([0.0, 1.0, 0.375, 0.2, 0.0]))
+    else:
+        assert obs.shape == (43,)
+        phase_advance = math.tau * 0.75 * 0.013
+        assert obs[42].item() == pytest.approx(-0.01 * math.cos(phase_advance) / 0.08)
+
+    for tick in range(301, 551):
+        impl.update_custom_buffers(controller, 100.0 + tick / 50)
+    assert controller.rhythm_amplitude == 0.0
+
+    controller._state = State.INTERMEDIATE
+    impl.update_custom_buffers(controller, 111.02)
+    controller._state = State.CUSTOM_CTRL
+    impl.update_custom_buffers(controller, 111.04)
+    assert controller.rhythm_start == 111.04
+    assert controller.rhythm_amplitude == 0.0
+    impl.update_custom_buffers(controller, 112.0)
+    assert controller.rhythm_start == 112.0

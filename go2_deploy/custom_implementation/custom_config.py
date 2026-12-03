@@ -13,6 +13,12 @@ from abc import ABC, abstractmethod
 
 
 class CustomConfig(ABC):
+    # Override these defaults when the training control settings differ.
+    ctrl_freq = 100
+    kp = 30.0
+    kd = 2.0
+    exp_moving_avg = True
+
     # Class attributes every subclass must define, with their expected types.
     REQUIRED_ATTRIBUTES = {
         # Task name (e.g. "go2trot"): the policy is loaded from the latest run

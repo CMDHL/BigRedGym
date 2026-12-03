@@ -45,7 +45,7 @@
  "max_tilt_deg": 1.0,
  "frac_steps_all_feet_loaded": 1.0,
  "provenance": {
-  "checkpoint": "D:\\MAE5110\\BigRedGym\\logs\\go2rhythm\\Nov23_15-32-46_stance_v6\\model_1000.pt",
+  "checkpoint": "logs\\go2rhythm\\Nov23_15-32-46_stance_v6\\model_1000.pt",
   "checkpoint_sha256": "12c0f14fad158f11fde216293016df1bb90a122fe8f2c4ced12ffc49034eb9dc",
   "bigredgym_revision": "8f2a200421397530ad38df5f3487ad522c193b17",
   "bigredgym_worktree": " M scripts/evaluate_go2rhythm.py\n?? scripts/go2rhythm/evaluate_events.py\n?? scripts/go2rhythm/run_proposal.py\n",
