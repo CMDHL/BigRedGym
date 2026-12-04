@@ -11,6 +11,11 @@ amplitude ramps up over two squats.
 With --causal the phase instead comes from a phase-locked loop that only sees
 beats already reported (each one --latency_ms late), emulating a live tracker.
 
+Several --beats with --switch_at make a playlist: the songs follow one another
+at the given times (seconds after the music starts), with a phase-continuous
+handover at each switch (beat_schedule.SongSequence) and a short audio
+crossfade.
+
 With --stream the command takes the hardware path: a conductor evaluates the
 schedule at 50 Hz, each datagram crosses a simulated network (delay, jitter,
 loss, an optional dropout), and the robot-side PhaseReceiver from
@@ -43,7 +48,7 @@ from pathlib import Path
 import media_common as mc  # first: picks the OpenGL backend
 import numpy as np
 import torch
-from beat_schedule import BeatSchedule, CausalBeatSchedule
+from beat_schedule import BeatSchedule, CausalBeatSchedule, SongSequence
 from go2_deploy.utility.phase_stream import PhaseReceiver
 from PIL import Image, ImageDraw, ImageFont
 
@@ -154,9 +159,10 @@ def lowpass(y, dt, cutoff):
 def analyse(rec, dt, sched, truth=None):
     t = np.arange(len(rec["h"])) * dt
     s = sched.squats
-    smooth = lowpass(rec["h"], dt, 1.5 * float((1.0 / np.diff(s)).max()))
+    smooth = lowpass(rec["h"], dt, 1.5 * sched.max_squat_hz)
     rows = []
-    for j in sched.steady():
+    steady = sched.steady()
+    for j in steady:
         period = s[j + 1] - s[j] if j + 1 < len(s) else s[j] - s[j - 1]
         lo, hi = s[j] - 0.5 * (s[j] - s[j - 1]), s[j] + 0.5 * period
         sel = (t >= lo) & (t <= hi)
@@ -198,6 +204,27 @@ def analyse(rec, dt, sched, truth=None):
         "frac_steps_all_feet_loaded": round(float((rec["feet"][after] == 4).mean()), 3),
         "per_squat": [{k: round(v, 3) for k, v in r.items()} for r in rows],
     }
+    if hasattr(sched, "owner"):  # a playlist: one summary per song
+        groups = {}
+        for j, r in zip(steady, rows):
+            groups.setdefault(sched.owner(j), []).append(r)
+        out["per_segment"] = []
+        for i, group in sorted(groups.items()):
+            seg = sched.segments[i]
+            a = np.array([r["bottom_minus_beat_ms"] for r in group])
+            out["per_segment"].append(
+                {
+                    "label": seg["label"],
+                    "start_s": round(seg["t_start"], 3),
+                    "bpm": round(seg["schedule"].bpm, 1),
+                    "squat_every_k_beats": seg["schedule"].k,
+                    "handover_s": round(seg["t_transition"], 3),
+                    "n_squats_steady": len(group),
+                    "bottom_minus_beat_ms_mean": round(float(a.mean()), 1),
+                    "bottom_minus_beat_ms_sd": round(float(a.std()), 1),
+                    "gain_mean": round(float(np.mean([r["gain"] for r in group])), 3),
+                }
+            )
     if truth is not None:
         tb = np.asarray(truth)
         bottoms = np.array(
@@ -220,7 +247,10 @@ def compose(view, j, t, rec, metrics, dt, sched, labels, loud):
     img = Image.new("RGB", (W, height), (24, 24, 28))
     draw = ImageDraw.Draw(img, "RGBA")
     draw.text((12, 12), "Go2 squats to music · simulation", font=F_TITLE, fill="white")
-    every = {1: "every beat", 2: "every 2nd beat", 4: "every 4th beat"}[sched.k]
+    k = sched.k_at(t) if hasattr(sched, "k_at") else sched.k
+    if hasattr(sched, "label_at"):
+        track_label = sched.label_at(t)
+    every = {1: "every beat", 2: "every 2nd beat", 4: "every 4th beat"}[k]
     right = f"{track_label} · ~{sched.local_bpm(t):.0f} BPM · squat {every}"
     draw.text(
         (W - draw.textlength(right, font=f_track) - 12, 22),
@@ -329,31 +359,52 @@ def plot_strip(draw, y0, j, t, rec, dt, sched, loud):
     )
 
 
-def audio_track(path, ffmpeg, audio, start, duration, lead_in):
-    """WAV of the audio clip, faded in and out, after lead_in seconds of silence."""
-    raw = subprocess.run(
-        [ffmpeg, "-v", "error", "-ss", str(start), "-t", str(duration),
-         "-i", str(audio), "-ac", "2", "-ar", str(AUDIO_RATE), "-f", "s16le", "-"],
-        check=True,
-        capture_output=True,
-    ).stdout  # fmt: skip
-    pcm = np.frombuffer(raw, dtype="<i2").reshape(-1, 2).astype(np.float64)
-    n = min(len(pcm) // 2, int(AUDIO_FADE_S * AUDIO_RATE))
-    if n:
-        ramp = np.linspace(0.0, 1.0, n)[:, None]
-        pcm[:n] *= ramp
-        pcm[-n:] *= ramp[::-1]
-    pad = b"\x00\x00\x00\x00" * int(round(lead_in * AUDIO_RATE))
+def audio_track(path, ffmpeg, maps, starts, crossfade_s=0.3):
+    """WAV of the clips, each starting at its time in starts (silence before).
+
+    The first clip fades in and the last fades out. At a switch the outgoing
+    clip fades out over crossfade_s while the next one starts at full volume.
+    """
+    end = starts[-1] + maps[-1]["clip_duration_s"]
+    mix = np.zeros((int(round(end * AUDIO_RATE)) + AUDIO_RATE, 2))
+    for i, (beat_map, t0) in enumerate(zip(maps, starts)):
+        last = i + 1 == len(maps)
+        stop = t0 + beat_map["clip_duration_s"] if last else starts[i + 1] + crossfade_s
+        duration = min(beat_map["clip_duration_s"], stop - t0)
+        raw = subprocess.run(
+            [ffmpeg, "-v", "error", "-ss", str(beat_map.get("clip_start_s", 0.0)),
+             "-t", str(duration), "-i", str(beat_map["audio"]), "-ac", "2",
+             "-ar", str(AUDIO_RATE), "-f", "s16le", "-"],
+            check=True,
+            capture_output=True,
+        ).stdout  # fmt: skip
+        pcm = np.frombuffer(raw, dtype="<i2").reshape(-1, 2).astype(np.float64)
+        n_in = int((AUDIO_FADE_S if i == 0 else 0.02) * AUDIO_RATE)
+        n_out = int((AUDIO_FADE_S if last else crossfade_s) * AUDIO_RATE)
+        n_in, n_out = min(n_in, len(pcm) // 2), min(n_out, len(pcm) // 2)
+        if n_in:
+            pcm[:n_in] *= np.linspace(0.0, 1.0, n_in)[:, None]
+        if n_out:
+            pcm[-n_out:] *= np.linspace(1.0, 0.0, n_out)[:, None]
+        a = int(round(t0 * AUDIO_RATE))
+        mix[a : a + len(pcm)] += pcm
+    pcm = np.clip(mix, -32768, 32767).round().astype("<i2")
     with wave.open(str(path), "wb") as wav:
         wav.setnchannels(2)
         wav.setsampwidth(2)
         wav.setframerate(AUDIO_RATE)
-        wav.writeframes(pad + pcm.round().astype("<i2").tobytes())
+        wav.writeframes(pcm.tobytes())
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--beats", type=Path, required=True, help="beat_map.py output")
+    parser.add_argument(
+        "--beats",
+        type=Path,
+        action="append",
+        required=True,
+        help="beat_map.py output; repeat for a playlist (with --switch_at)",
+    )
     parser.add_argument("--load_run", required=True)
     parser.add_argument("--task", default="go2rhythm")
     parser.add_argument("--advance_s", type=float, default=0.0)
@@ -362,7 +413,16 @@ def main():
     parser.add_argument("--every", default="auto", help="auto, 1, 2 or 4 beats")
     parser.add_argument("--parity", default="auto")
     parser.add_argument("--lead_in", type=float, default=2.0)
-    parser.add_argument("--track_label", default="test track")
+    parser.add_argument(
+        "--track_label", action="append", default=None, help="one per --beats"
+    )
+    parser.add_argument(
+        "--switch_at",
+        type=float,
+        nargs="+",
+        default=None,
+        help="playlist: switch songs this many seconds after the music starts",
+    )
     parser.add_argument(
         "--label_font", type=Path, default=None, help="font for the track label"
     )
@@ -414,13 +474,32 @@ def main():
         help="simulate and write only the metrics JSON",
     )
     args = parser.parse_args()
-    stem = args.beats.stem.removesuffix("_beats")
+    stems = [path.stem.removesuffix("_beats") for path in args.beats]
+    stem = stems[0] if len(stems) == 1 else f"{stems[0]}_playlist{len(stems)}"
     out = args.out or mc.MEDIA_DIR / f"{args.task}_{args.load_run}_{stem}.mp4"
     out.parent.mkdir(parents=True, exist_ok=True)
 
-    beat_map = json.loads(args.beats.read_text())
-    clip_s = beat_map["clip_duration_s"]
-    seconds = args.lead_in + clip_s
+    maps = [json.loads(path.read_text()) for path in args.beats]
+    track_labels = list(args.track_label or [])
+    track_labels += stems[len(track_labels) :] if len(maps) > 1 else ["test track"]
+    track_labels = track_labels[: len(maps)]
+    playlist = len(maps) > 1
+    starts = [args.lead_in]
+    if playlist:
+        if args.causal or args.truth:
+            raise SystemExit("--causal and --truth take a single --beats")
+        if not args.switch_at or len(args.switch_at) != len(maps) - 1:
+            raise SystemExit("--switch_at needs one time per switch")
+        starts += [args.lead_in + t for t in args.switch_at]
+        for i in range(1, len(starts)):
+            if (
+                not starts[i - 1]
+                < starts[i]
+                < starts[i - 1] + maps[i - 1]["clip_duration_s"]
+            ):
+                raise SystemExit(f"switch {i} must fall inside the previous clip")
+    beat_map = maps[0]
+    seconds = starts[-1] + maps[-1]["clip_duration_s"]
     truth = None
     if args.truth:
         start = beat_map.get("clip_start_s", 0.0)
@@ -430,12 +509,15 @@ def main():
             if b >= start
         ]
     loud = None
-    if "loudness" in beat_map:
-        lv = np.asarray(beat_map["loudness"]["rms"])
-        loud = (
-            np.asarray(beat_map["loudness"]["t_s"]) + args.lead_in,
-            np.clip(lv / max(1e-9, float(np.percentile(lv, 98))), 0.0, 1.0),
-        )
+    if all("loudness" in m for m in maps):
+        lt, lv = [], []
+        for i, (m, t0) in enumerate(zip(maps, starts)):
+            t = np.asarray(m["loudness"]["t_s"]) + t0
+            keep = t < (starts[i + 1] if i + 1 < len(starts) else np.inf)
+            v = np.asarray(m["loudness"]["rms"])
+            lt.append(t[keep])
+            lv.append(v[keep] / max(1e-9, float(np.percentile(v, 98))))
+        loud = (np.concatenate(lt), np.clip(np.concatenate(lv), 0.0, 1.0))
     env, runner, ckpt = mc.build_env(args.load_run, args.task, seconds, SEED)
     try:
         try:
@@ -445,6 +527,14 @@ def main():
                     args.parity, seconds - 0.5, env.dt, args.latency_ms / 1000.0,
                     args.pll_alpha, args.pll_gamma,
                 )  # fmt: skip
+            elif playlist:
+                sched = SongSequence()
+                for m, t0, label in zip(maps, starts, track_labels):
+                    song = BeatSchedule(
+                        m, args.amp, 0.0, args.max_squat_hz, args.every, args.parity,
+                        end_s=m["clip_duration_s"], center=CENTER,
+                    )  # fmt: skip
+                    sched.append(song, t0, label)
             else:
                 sched = BeatSchedule(
                     beat_map, args.amp, args.lead_in, args.max_squat_hz, args.every,
@@ -490,10 +580,11 @@ def main():
                     float(rec["amp_cmd"][win].min()), 4
                 )
         metrics["provenance"] = mc.provenance(ckpt) | {
-            "beat_map": str(args.beats.resolve()),
-            "audio": beat_map.get("audio"),
-            "audio_sha256": beat_map.get("audio_sha256"),
-            "beat_method": beat_map.get("method"),
+            "beat_maps": [str(path.resolve()) for path in args.beats],
+            "audio": [m.get("audio") for m in maps],
+            "audio_sha256": [m.get("audio_sha256") for m in maps],
+            "beat_method": [m.get("method") for m in maps],
+            "switch_at_s": args.switch_at,
             "settings": {
                 "task": args.task,
                 "advance_s": args.advance_s,
@@ -551,8 +642,10 @@ def main():
                 "Beats from offline analysis of the audio file (librosa) · squat "
                 "bottom on the beat · numbers measured in this run"
             )
-        font = track_font(args.track_label, args.label_font)
-        labels = (args.label, args.track_label, note, font)
+        if playlist:
+            note += " · songs switch with a phase-continuous handover"
+        font = track_font("".join(track_labels), args.label_font)
+        labels = (args.label, track_labels[0], note, font)
         view = mc.OffscreenView(env._backend._mjm, W, H_RENDER)
 
         def frame(j):
@@ -574,10 +667,7 @@ def main():
         fps = round(1.0 / dt)
         with tempfile.TemporaryDirectory() as tmp:
             wav = Path(tmp) / "audio.wav"
-            audio_track(
-                wav, ffmpeg, beat_map["audio"], beat_map.get("clip_start_s", 0.0),
-                clip_s, args.lead_in,
-            )  # fmt: skip
+            audio_track(wav, ffmpeg, maps, starts)
             size = (W, H_TITLE + H_RENDER + H_PLOT + H_FOOT)
             mc.encode((frame(j) for j in range(frames)), size, fps, wav, out, ffmpeg)
         metrics_path.write_text(json.dumps(metrics, indent=1) + "\n")

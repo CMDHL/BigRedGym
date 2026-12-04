@@ -14,6 +14,7 @@ from beat_schedule import (  # noqa: E402
     RAMP_SQUATS,
     BeatSchedule,
     CausalBeatSchedule,
+    SongSequence,
     strong_offset,
 )
 
@@ -136,3 +137,64 @@ def test_causal_schedule_locks_to_a_steady_beat_without_look_ahead():
         got = causal.at(t)[0]
         error = (got - want + math.pi) % (2 * math.pi) - math.pi
         assert abs(error) < 2 * math.pi * 0.01 / (2 * period)  # within 10 ms
+
+
+def clip_schedule(bpm, count=64, first=0.3):
+    """A clip's schedule on its own clock (lead_in 0), as a song sequence uses it."""
+    return BeatSchedule(beat_map(60.0 / bpm, count=count, first=first), 0.03, 0.0, 1.6)
+
+
+def wrapped(angle):
+    return (angle + math.pi) % (2 * math.pi) - math.pi
+
+
+def test_song_switch_keeps_the_phase_continuous_and_converges_on_the_new_beats():
+    a, b = clip_schedule(116), clip_schedule(140, first=0.17)
+    seq = SongSequence(transition_squats=2.0)
+    seq.append(a, 0.0, "A")
+    seq.append(b, 20.0, "B")
+    f_b = b.at(0.0)[1]
+    t_handover = 2.0 / f_b
+    # No phase jump at the switch.
+    before, after = seq.at(20.0 - 1e-6)[0], seq.at(20.0)[0]
+    assert abs(wrapped(after - before)) < 1e-3
+    # During the handover the frequency stays within 25 % of the new tempo.
+    for t in np.arange(20.0, 20.0 + t_handover, 0.01):
+        assert abs(seq.at(t)[1] / f_b - 1.0) <= 0.25 + 1e-9
+    # Afterwards the command is the new song's own schedule.
+    for t in np.arange(20.0 + t_handover, 30.0, 0.05):
+        assert wrapped(seq.at(t)[0] - b.at(t - 20.0)[0]) == pytest.approx(0.0, abs=1e-9)
+        assert seq.at(t)[1] == pytest.approx(b.at(t - 20.0)[1])
+    # Before the switch it is the old song's schedule.
+    for t in np.arange(1.0, 20.0, 0.25):
+        assert seq.at(t) == pytest.approx(a.at(t))
+    assert (seq.label_at(19.9), seq.label_at(20.1)) == ("A", "B")
+    assert (seq.k_at(10.0), seq.k_at(25.0)) == (2, 2)
+
+
+def test_song_sequence_beats_end_at_the_switch_and_steady_squats_avoid_it():
+    a, b = clip_schedule(116), clip_schedule(140, first=0.17)
+    seq = SongSequence()
+    seq.append(a, 0.0, "A")
+    seq.append(b, 20.0, "B")
+    owners = np.array([seq.owner(j) for j in range(len(seq.squats))])
+    assert np.all(seq.squats[owners == 0] < 20.0)
+    assert np.all(seq.squats[owners == 1] >= 20.0)
+    assert np.all(np.diff(seq.squats) > 0)
+    steady = seq.steady()
+    assert len(steady) > 10
+    f_b = b.at(0.0)[1]
+    for j in steady:
+        t = seq.squats[j]
+        if seq.owner(j) == 0:
+            assert t + 1.0 / a.at(0.0)[1] <= 20.0  # a full period before the switch
+        else:
+            assert t >= 20.0 + 2.0 / f_b  # after the handover
+    assert seq.max_squat_hz == pytest.approx(max(a.max_squat_hz, b.max_squat_hz))
+
+
+def test_out_of_order_segments_are_rejected():
+    seq = SongSequence()
+    seq.append(clip_schedule(116), 5.0)
+    with pytest.raises(ValueError, match="increasing"):
+        seq.append(clip_schedule(140), 5.0)

@@ -105,6 +105,10 @@ class BeatSchedule:
         ok &= idx >= RAMP_SQUATS + SKIP_SQUATS
         return idx[ok]
 
+    @property
+    def max_squat_hz(self):
+        return float((1.0 / np.diff(self.squats)).max())
+
 
 class CausalBeatSchedule(BeatSchedule):
     """Beat phase from a phase-locked loop that only sees beats already reported.
@@ -159,3 +163,145 @@ class CausalBeatSchedule(BeatSchedule):
         phase = 2 * math.pi * (self.count[i] - self.parity) / self.k
         freq = 1.0 / (self.k * self.period[i])
         return phase, freq, self.envelope(t, freq)
+
+
+def _wrap(angle):
+    """Angle in (-pi, pi]."""
+    return math.pi - (math.pi - angle) % (2 * math.pi)
+
+
+class SongSequence:
+    """Songs played one after another, with a phase-continuous handover at each switch.
+
+    Segment i is a BeatSchedule built with lead_in 0. Its clip starts playing at
+    t_start on the sequence clock and runs until the next segment starts. At a
+    switch the commanded phase does not jump: the difference between the
+    running command and the new song's phase is absorbed linearly over
+    transition_squats of the new song's squat periods. The squat bottoms then
+    converge onto the new beats while the commanded frequency stays within
+    about 25 % of the new tempo. Training also switched tempo with a
+    continuous phase. The new song's own amplitude ramp applies from its clip
+    start. The interface matches BeatSchedule, so the demos accept either.
+    """
+
+    def __init__(self, transition_squats=2.0):
+        self.transition_squats = transition_squats
+        self.segments = []
+        self.squats = self.beats = np.zeros(0)
+        self._owner = np.zeros(0, dtype=int)
+
+    def append(self, schedule, t_start, label=""):
+        """Start schedule's clip at t_start, ending the current segment."""
+        delta = t_transition = 0.0
+        if self.segments:
+            if t_start <= self.segments[-1]["t_start"]:
+                raise ValueError("segments must start in increasing time order")
+            running = self.at(t_start)[0]  # the previous segment's command
+            phase, freq, _ = schedule.at(0.0)
+            delta = _wrap(running - phase)
+            t_transition = self.transition_squats / freq
+        self.segments.append(
+            {
+                "schedule": schedule,
+                "t_start": float(t_start),
+                "label": label,
+                "delta": delta,
+                "t_transition": t_transition,
+            }
+        )
+        self._index()
+
+    def _end(self, i):
+        if i + 1 < len(self.segments):
+            return self.segments[i + 1]["t_start"]
+        return math.inf
+
+    def _index(self):
+        squats, beats, owner = [], [], []
+        for i, seg in enumerate(self.segments):
+            end, sched = self._end(i), seg["schedule"]
+            s = sched.squats + seg["t_start"]
+            s = s[s < end]
+            b = sched.beats + seg["t_start"]
+            squats.append(s)
+            beats.append(b[b < end])
+            owner.append(np.full(len(s), i))
+        self.squats = np.concatenate(squats)
+        self.beats = np.concatenate(beats)
+        self._owner = np.concatenate(owner)
+
+    def segment_index(self, t):
+        starts = [seg["t_start"] for seg in self.segments]
+        return max(0, int(np.searchsorted(starts, t, side="right")) - 1)
+
+    def at(self, t):
+        """Phase [rad], squat frequency [Hz], and amplitude [m] at time t."""
+        seg = self.segments[self.segment_index(t)]
+        local = t - seg["t_start"]
+        phase, freq, amp = seg["schedule"].at(local)
+        if 0.0 <= local < seg["t_transition"]:
+            phase += seg["delta"] * (1.0 - local / seg["t_transition"])
+            freq -= seg["delta"] / (2 * math.pi * seg["t_transition"])
+        return phase, freq, amp
+
+    def target(self, t):
+        phase, _, amp = self.at(t)
+        return self.center - amp * math.cos(phase)
+
+    def steady(self):
+        """Steady squats of every segment, clear of each switch and its handover."""
+        out = []
+        for i, seg in enumerate(self.segments):
+            sched = seg["schedule"]
+            where = np.flatnonzero(self._owner == i)
+            own = set(sched.steady().tolist())
+            for q, j in enumerate(where[1:-1], start=1):
+                t = self.squats[j]
+                period = self.squats[j + 1] - t
+                settled = t - seg["t_start"] >= seg["t_transition"] + period
+                if q in own and settled and t + period <= self._end(i):
+                    out.append(j)
+        return np.array(out, dtype=int)
+
+    def owner(self, j):
+        """Segment index of squat beat j."""
+        return int(self._owner[j])
+
+    def label_at(self, t):
+        return self.segments[self.segment_index(t)]["label"]
+
+    def k_at(self, t):
+        return self.segments[self.segment_index(t)]["schedule"].k
+
+    def local_bpm(self, t):
+        seg = self.segments[self.segment_index(t)]
+        return seg["schedule"].local_bpm(t - seg["t_start"])
+
+    @property
+    def first(self):
+        return self.segments[0]
+
+    @property
+    def ramp(self):
+        r = self.first["schedule"].ramp
+        return (r[0] + self.first["t_start"], r[1] + self.first["t_start"])
+
+    @property
+    def center(self):
+        return self.first["schedule"].center
+
+    @property
+    def k(self):
+        return self.first["schedule"].k
+
+    @property
+    def bpm(self):
+        return self.first["schedule"].bpm
+
+    @property
+    def parity(self):
+        return self.first["schedule"].parity
+
+    @property
+    def max_squat_hz(self):
+        return max(seg["schedule"].max_squat_hz for seg in self.segments)
