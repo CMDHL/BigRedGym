@@ -83,6 +83,23 @@ uv run --frozen scripts/train.py --task mini_cheetah --device cuda:0 \
     --num_envs 4096 --headless
 ```
 
+### Go2 CPU visualization
+
+Go2 and Go2Trot's MuJoCo CPU viewer renders collision shapes by default
+(`asset.mujoco_visual_model = None`). No VSim checkout or external mesh assets
+are needed.
+
+Detailed meshes remain optional: set `asset.mujoco_visual_model` to
+`"{GYM_ROOT_DIR}/thirdparty/vlearn/assets/go2/go2.xml"` in the Go2 config if
+you have that XML and its sibling `assets/*.obj` files. Only meshes and
+material colors are imported; physics still comes from our URDF. Collision
+shapes are hidden in viewer geometry group 3 when detailed meshes are enabled.
+Headless MuJoCo CPU and Warp do not load these optional visuals.
+
+When using an older saved config with `--original_cfg`, set its
+`asset.mujoco_visual_model` to `None` to render collision shapes without the
+external assets.
+
 ### Optional vsim setup
 
 vsim is a closed-source, node-locked backend. Its wheel requires Linux x86_64
@@ -136,22 +153,15 @@ uv run --frozen --extra vsim --env-file .env.vsim scripts/train.py --task mini_c
 
 Never commit the wheel, license files, or activation data.
 
-Go2 and Go2Trot also use the VSim repository's visual meshes from
+Go2 and Go2Trot's VSim backend uses the SDK repository's visual meshes from
 `thirdparty/vlearn/assets/go2/assets/` (the `*.obj` files). Keep that directory
 from the SDK checkout, along with `assets/licenses/go2-LICENSE.txt`. If your
 SDK is elsewhere, set `asset.vsim_visual_mesh_dir` in the Go2 config to its
 `assets/go2/assets` directory. The wheel alone does not include these meshes.
 VSim substitutes these visuals before converting our URDF; joints, collisions,
 and inertias still come from our robot, not the vendor's `go2_og.vsim`.
-The MuJoCo CPU viewer uses the same OBJ files, with material colors read from
-`thirdparty/vlearn/assets/go2/go2.xml`. `asset.mujoco_visual_model` selects this
-visual donor; its dynamics are ignored. Robot collision shapes are hidden in
-viewer geometry group 3, while the detailed visual surfaces remain visible.
-Headless MuJoCo CPU and Warp do not require these assets. An older saved config
-used with `--original_cfg` needs the `mujoco_visual_model` field added to its
-asset config to enable the detailed visuals; `None` keeps the basic rendering.
-Without these assets, `scripts/play.py --no-visual-model` sets it to `None`
-after loading the (saved) config, rendering the URDF collision geometry.
+To play an older saved Go2 config that requests these optional visuals, pass
+`scripts/play.py --no-visual-model` to load the URDF collision geometry.
 
 ### Optional Unitree Go2 deployment setup
 
@@ -435,6 +445,70 @@ their analysis helpers are no longer included. Training, playback,
 calibration failed its learning threshold; its removal supplies no passing
 learning-quality evidence. Historical reports were generated, ignored artifacts
 and are not guaranteed to exist in a checkout.
+
+### Go2Rhythm fixed-tempo evaluation
+
+This command runs the rule-based standing squat on MuJoCo CPU without a checkpoint.
+
+```bash
+uv run --frozen scripts/evaluate_go2rhythm.py --controller ik-pd \
+  --freqs 0.75,1.0,1.25 --amps 0.02,0.04,0.06 --output logs/ik-pd.json
+```
+
+The baseline tracks standing IK positions and velocities with the task's joint
+PD gains. It uses the gravity projection to level the stance and computes
+support torques from the nominal stance, masses, and commanded squat
+acceleration. It shares the beat schedule,
+physics, and JSON metrics with PPO. Give the baseline the same `--task` and
+`--load_run RUN` as the PPO evaluation to use the run's saved environment config.
+
+For B' use `--task go2rhythm_reactive --load_run RUN` with the chosen
+`--checkpoint` and `--advance_s` for the reactive or time-advanced variant.
+For C use `--task go2rhythm --load_run RUN` with its chosen `--checkpoint`.
+Keep `--freqs`, `--amps`, `--seconds`, `--seed`, `--replicas`, and `--dr`
+matched across reports. The timing metrics use the original beat schedule
+even when `--advance_s` advances a controller's input.
+
+With the default 16 s steady segment, the v1 timing filter reports more than
+30 ms of squat-bottom timing variation at 0.4, 0.5, and 0.625 Hz even for an
+ideal sampled sinusoid. The default remains v1. Use `--protocol v2` for local
+zero-phase smoothing and sub-sample bottom times, or `--protocol both` to score
+one rollout twice. With `--output logs/ik-pd.json`, `both` writes
+`logs/ik-pd.v1.json` and `logs/ik-pd.v2.json`. Compare reports within a protocol.
+
+Use `--task go2height --load_run RUN --checkpoint N` for the frozen B0
+controller. The evaluator drives its height command while preserving its
+2 Hz gait clock and saved Go2Height reset and control parameters. Save one
+rollout with `--trace PATH.npz` and add `--record-pose` to save poses for
+rendering. Reuse it with `--rescore PATH.npz --protocol both --output PATH.json`.
+New traces include `foot_grf_world_n` in time, trial, foot, XYZ order and
+`body_weight_n` for each trial. The metadata names the feet in stored order.
+The legacy `fz` channel is total vertical foot force divided by body weight.
+The [proposal v13 handoff](../docs/ikpd-baseline-handoff.md) records the
+campaign, and the [results workflow](../docs/results/go2rhythm/README.md)
+describes sharing scores and traces.
+
+### Go2Rhythm tempo-switch recording
+
+The shared recorder uses a 5 cm command and a beat-aligned switch from 60 to
+90 BPM at 11 s. It writes an MP4 with a metronome and height and contact
+overlays, plus a JSON report under `logs/go2rhythm_media/`.
+
+```bash
+uv run --frozen --with imageio-ffmpeg python scripts/go2rhythm/render_metronome_demo.py \
+  --controller ik-pd --load_run Nov23_15-32-46_stance_v6
+```
+
+With IK/PD, `--load_run` selects the saved stance config and can be omitted to
+use the current task config. Use `--controller ppo --load_run RUN` for Policy C
+or add `--task go2rhythm_reactive --advance_s 0.013` for B′ with advance.
+`--out PATH.mp4` selects the destination. The earlier 4 cm demo remains
+available via `python -m scripts.render_go2rhythm_video`.
+
+`scripts.go2rhythm.render_comparison` stacks synchronized metronome clips
+or renders saved poses with a shared metronome and matching telemetry overlays.
+Use `--show-grf` with pose traces that include per-foot GRF to display each
+foot's vertical force in Newtons.
 
 ## Notes
 

@@ -59,7 +59,8 @@ def refined_min_time(t, y):
 
 
 def find_ffmpeg(explicit=None):
-    """ffmpeg from --ffmpeg, PATH, or the imageio-ffmpeg package, else None."""
+    """ffmpeg from --ffmpeg, FFMPEG, PATH, or the imageio-ffmpeg package."""
+    explicit = explicit or os.environ.get("FFMPEG")
     if explicit:
         return explicit
     if shutil.which("ffmpeg"):
@@ -72,10 +73,12 @@ def find_ffmpeg(explicit=None):
         return None
 
 
-def build_env(load_run, task, seconds, seed):
-    """One deterministic CPU robot from a run's saved config: no DR or pushes."""
+def build_env(load_run, task, seconds, seed, *, controller="ppo"):
+    """One deterministic CPU robot with optional saved config, no DR or pushes."""
     env_cfg, train_cfg = copy.deepcopy(
-        task_registry.get_cfgs(task, original_cfg=True, load_run=load_run)
+        task_registry.get_cfgs(
+            task, original_cfg=load_run is not None, load_run=load_run
+        )
     )
     env_cfg.env.num_envs = 1
     env_cfg.env.episode_length_s = seconds + 5
@@ -92,22 +95,32 @@ def build_env(load_run, task, seconds, seed):
     task_registry.convert_frequencies_to_params(env_cfg, train_cfg)
     set_seed(seed)
     env = task_registry.make_env(task, env_cfg, "cpu", True, "mujoco")
-    runner = task_registry.make_alg_runner(env, train_cfg)
-    path = Path(
-        get_load_path(
-            name=train_cfg.runner.experiment_name, load_run=load_run, checkpoint=-1
+    if controller == "ik-pd":
+        return env, None, None
+    try:
+        runner = task_registry.make_alg_runner(env, train_cfg)
+        path = Path(
+            get_load_path(
+                name=train_cfg.runner.experiment_name, load_run=load_run, checkpoint=-1
+            )
         )
-    )
-    runner.load(path, load_optimizer=False)
-    runner.switch_to_eval()
+        runner.load(path, load_optimizer=False)
+        runner.switch_to_eval()
+    except Exception:
+        env._backend.close()
+        raise
     return env, runner, path
 
 
 def provenance(checkpoint):
     git = ["git", "-C", str(REPO)]
     return {
-        "checkpoint": str(checkpoint),
-        "checkpoint_sha256": hashlib.sha256(checkpoint.read_bytes()).hexdigest(),
+        "checkpoint": str(checkpoint) if checkpoint is not None else None,
+        "checkpoint_sha256": (
+            hashlib.sha256(checkpoint.read_bytes()).hexdigest()
+            if checkpoint is not None
+            else None
+        ),
         "bigredgym_revision": subprocess.check_output(
             git + ["rev-parse", "HEAD"], text=True
         ).strip(),
