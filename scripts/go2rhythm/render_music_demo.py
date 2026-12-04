@@ -1,13 +1,12 @@
 """Render a Go2Rhythm policy squatting to music (Unitree Go2, MuJoCo).
 
 Reads a beat map from beat_map.py (offline beat tracking of an audio file)
-and drives the policy's beat phase from it. Squats fall on every k-th beat,
-where k is the smallest of 1, 2, 4 that keeps the squat rate at or below
---max_squat_hz. With k > 1 they fall on the beats with the stronger kick-range
-onsets. Between squat beats the phase advances linearly, so it stays
-continuous through tempo changes, and the observed squat frequency is the
-current inter-squat interval. The robot stands for --lead_in seconds before
-the music, then its amplitude ramps up over two squats.
+and drives the policy's beat phase from it through beat_schedule.py, the same
+schedule a deployed policy would follow from the song clock. Squats fall on
+every k-th beat, where k is the smallest of 1, 2, 4 that keeps the squat rate
+at or below --max_squat_hz. With k > 1 they fall on the beats that carry the
+drums. The robot stands for --lead_in seconds before the music, then its
+amplitude ramps up over two squats.
 
 With --causal the phase instead comes from a phase-locked loop that only sees
 beats already reported (each one --latency_ms late), emulating a live tracker.
@@ -23,6 +22,8 @@ Usage, from the repository root:
       --load_run <run> [--task go2rhythm_reactive --advance_s 0.013] \
       [--truth TRUTH.json] [--causal --latency_ms 100] [--metrics_only] [--out OUT.mp4]
 Needs ffmpeg on PATH (or --ffmpeg). Outputs default to logs/go2rhythm_media/.
+A track label with CJK characters needs a CJK font: one is searched for in the
+usual system locations, or pass --label_font FONT.ttc.
 """
 
 import argparse
@@ -36,136 +37,36 @@ from pathlib import Path
 import media_common as mc  # first: picks the OpenGL backend
 import numpy as np
 import torch
-from PIL import Image, ImageDraw
+from beat_schedule import BeatSchedule, CausalBeatSchedule
+from PIL import Image, ImageDraw, ImageFont
 
 CENTER = 0.27
-MAX_NORM_ACCEL = 0.8 * 0.9  # training cap with a 10 % margin
-RAMP_SQUATS, SKIP_SQUATS = 2, 2
 SEED = 123
 AUDIO_RATE = 48000
+AUDIO_FADE_S = 0.6  # fade a clip cut from the middle of a song in and out
 W, H_TITLE, H_RENDER, H_PLOT, H_FOOT = 960, 44, 540, 170, 50
 F_TITLE, F_LABEL, F_SMALL = mc.font(18, True), mc.font(16, True), mc.font(13)
+CJK_FONTS = (
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+    "/System/Library/Fonts/PingFang.ttc",
+    "/mnt/c/Windows/Fonts/msyhbd.ttc",
+    "/mnt/c/Windows/Fonts/msyh.ttc",
+)
 
 
-class BeatSchedule:
-    """Beat phase, squat frequency, and amplitude from a beat map."""
-
-    def __init__(
-        self, beat_map, amp, lead_in, max_hz, every="auto", parity="auto", end_s=None
-    ):
-        beats = np.asarray(beat_map["beats_s"], dtype=float) + lead_in
-        strength = np.asarray(beat_map["beat_low_strength"], dtype=float)
-        if end_s is not None:
-            keep = beats <= end_s
-            beats, strength = beats[keep], strength[keep]
-        if len(beats) < 4:
-            raise SystemExit("need at least 4 beats")
-        ibi = float(np.median(np.diff(beats)))
-        if every == "auto":
-            k = 1
-            while 1.0 / (k * ibi) > max_hz and k < 4:
-                k *= 2
-        else:
-            k = int(every)
-        if parity == "auto":
-            parity = int(np.argmax([strength[p::k].mean() for p in range(k)]))
-        self.beats, self.k, self.parity = beats, k, int(parity)
-        self.squats = beats[self.parity :: k]
-        if len(self.squats) < 2 * RAMP_SQUATS + SKIP_SQUATS + 2:
-            raise SystemExit("too few squat beats: use a longer clip")
-        self.amp, self.ibi = amp, ibi
-        self.bpm = 60.0 / ibi
-        p0 = self.squats[1] - self.squats[0]
-        p1 = self.squats[-1] - self.squats[-2]
-        # Ramp up over the first squats, down after the last ones.
-        self.ramp = (self.squats[0] - 0.5 * p0, self.squats[RAMP_SQUATS])
-        self.fade = (self.squats[-1 - RAMP_SQUATS], self.squats[-1] + 0.5 * p1)
-
-    def envelope(self, t, freq):
-        up = np.clip((t - self.ramp[0]) / (self.ramp[1] - self.ramp[0]), 0.0, 1.0)
-        down = np.clip((self.fade[1] - t) / (self.fade[1] - self.fade[0]), 0.0, 1.0)
-        cap = MAX_NORM_ACCEL * 9.81 / (2 * math.pi * freq) ** 2
-        return min(self.amp, cap) * float(min(up, down))
-
-    def at(self, t):
-        """Phase [rad], squat frequency [Hz], and amplitude [m] at time t."""
-        s = self.squats
-        j = int(np.clip(np.searchsorted(s, t, side="right") - 1, 0, len(s) - 2))
-        period = s[j + 1] - s[j]
-        phase = 2 * math.pi * (j + (t - s[j]) / period)
-        return phase, 1.0 / period, self.envelope(t, 1.0 / period)
-
-    def target(self, t):
-        phase, _, amp = self.at(t)
-        return CENTER - amp * math.cos(phase)
-
-    def local_bpm(self, t):
-        """Median tempo of the (up to) four beat intervals around time t."""
-        i = int(np.clip(np.searchsorted(self.beats, t) - 1, 0, len(self.beats) - 2))
-        lo, hi = max(0, i - 2), min(len(self.beats) - 1, i + 2)
-        return 60.0 / float(np.median(np.diff(self.beats[lo : hi + 1])))
-
-    def steady(self):
-        """Squat beats at full amplitude, after SKIP_SQUATS settling squats."""
-        idx = np.arange(len(self.squats))
-        ok = (self.squats >= self.ramp[1]) & (self.squats <= self.fade[0])
-        ok &= idx >= RAMP_SQUATS + SKIP_SQUATS
-        return idx[ok]
-
-
-class CausalBeatSchedule(BeatSchedule):
-    """Beat phase from a phase-locked loop that only sees beats already reported.
-
-    Emulates a live beat tracker: beat n is reported latency_s after it occurs,
-    and that latency is known and compensated. After WARMUP reports the loop
-    starts from their median interval. On each later report it moves the beat
-    count toward n at the reported beat (phase gain alpha) and the period
-    toward the latest inter-beat interval (gain gamma). Between reports the
-    phase extrapolates at the current period, so the robot anticipates beats
-    it has not heard yet. Metrics still use the beat map's beat times.
-    """
-
-    WARMUP = 4
-
-    def __init__(
-        self, beat_map, amp, lead_in, max_hz, every, parity, end_s, dt, latency_s,
-        alpha, gamma,
-    ):  # fmt: skip
-        super().__init__(beat_map, amp, lead_in, max_hz, every, parity, end_s)
-        self.dt = dt
-        reports = self.beats + latency_s
-        grid = np.arange(0.0, float(end_s) + 2.0, dt)
-        count = np.full(len(grid), np.nan)
-        period = np.full(len(grid), np.nan)
-        theta = T = None
-        n = 0
-        for i, t in enumerate(grid):
-            if theta is not None:
-                theta += dt / T
-            while n < len(reports) and reports[n] <= t:
-                beat = self.beats[n]
-                if n + 1 == self.WARMUP:
-                    T = float(np.median(np.diff(self.beats[: n + 1])))
-                    theta = n + (t - beat) / T
-                elif n + 1 > self.WARMUP:
-                    at_beat = theta - (t - beat) / T
-                    theta += alpha * (n - at_beat)
-                    T += gamma * ((beat - self.beats[n - 1]) - T)
-                n += 1
-            if theta is not None:
-                count[i], period[i] = theta, T
-        self.count, self.period = count, period
-        ready = int(np.argmax(~np.isnan(count)))
-        t0 = float(grid[ready])
-        self.ramp = (t0, t0 + RAMP_SQUATS * self.k * float(period[ready]))
-
-    def at(self, t):
-        i = int(np.clip(round(t / self.dt), 0, len(self.count) - 1))
-        if np.isnan(self.count[i]):
-            return 0.0, 1.0 / (self.k * self.ibi), 0.0
-        phase = 2 * math.pi * (self.count[i] - self.parity) / self.k
-        freq = 1.0 / (self.k * self.period[i])
-        return phase, freq, self.envelope(t, freq)
+def track_font(label, explicit=None):
+    """Title-bar font for the track label: DejaVu has no CJK glyphs."""
+    if explicit:
+        return ImageFont.truetype(str(explicit), 18)
+    if all(ord(c) < 0x2E80 for c in label):
+        return F_TITLE
+    for path in CJK_FONTS:
+        if Path(path).exists():
+            return ImageFont.truetype(path, 18)
+    print("warning: no CJK font found for the track label; pass --label_font")
+    return F_TITLE
 
 
 @torch.no_grad()
@@ -266,7 +167,7 @@ def analyse(rec, dt, sched, truth=None):
 
 
 def compose(view, j, t, rec, metrics, dt, sched, labels, loud):
-    label, track_label, note = labels
+    label, track_label, note, f_track = labels
     height = H_TITLE + H_RENDER + H_PLOT + H_FOOT
     img = Image.new("RGB", (W, height), (24, 24, 28))
     draw = ImageDraw.Draw(img, "RGBA")
@@ -274,10 +175,11 @@ def compose(view, j, t, rec, metrics, dt, sched, labels, loud):
     every = {1: "every beat", 2: "every 2nd beat", 4: "every 4th beat"}[sched.k]
     right = f"{track_label} · ~{sched.local_bpm(t):.0f} BPM · squat {every}"
     draw.text(
-        (W - draw.textlength(right, font=F_TITLE) - 12, 12),
+        (W - draw.textlength(right, font=f_track) - 12, 22),
         right,
-        font=F_TITLE,
+        font=f_track,
         fill=(255, 200, 80),
+        anchor="lm",
     )
     img.paste(Image.fromarray(view), (0, H_TITLE))
     draw.rectangle((0, H_TITLE, W, H_TITLE + 30), fill=(0, 0, 0, 150))
@@ -380,19 +282,25 @@ def plot_strip(draw, y0, j, t, rec, dt, sched, loud):
 
 
 def audio_track(path, ffmpeg, audio, start, duration, lead_in):
-    """WAV of the audio clip, delayed by lead_in seconds of silence."""
+    """WAV of the audio clip, faded in and out, after lead_in seconds of silence."""
     raw = subprocess.run(
         [ffmpeg, "-v", "error", "-ss", str(start), "-t", str(duration),
          "-i", str(audio), "-ac", "2", "-ar", str(AUDIO_RATE), "-f", "s16le", "-"],
         check=True,
         capture_output=True,
     ).stdout  # fmt: skip
+    pcm = np.frombuffer(raw, dtype="<i2").reshape(-1, 2).astype(np.float64)
+    n = min(len(pcm) // 2, int(AUDIO_FADE_S * AUDIO_RATE))
+    if n:
+        ramp = np.linspace(0.0, 1.0, n)[:, None]
+        pcm[:n] *= ramp
+        pcm[-n:] *= ramp[::-1]
     pad = b"\x00\x00\x00\x00" * int(round(lead_in * AUDIO_RATE))
     with wave.open(str(path), "wb") as wav:
         wav.setnchannels(2)
         wav.setsampwidth(2)
         wav.setframerate(AUDIO_RATE)
-        wav.writeframes(pad + raw)
+        wav.writeframes(pad + pcm.round().astype("<i2").tobytes())
 
 
 def main():
@@ -407,6 +315,9 @@ def main():
     parser.add_argument("--parity", default="auto")
     parser.add_argument("--lead_in", type=float, default=2.0)
     parser.add_argument("--track_label", default="test track")
+    parser.add_argument(
+        "--label_font", type=Path, default=None, help="font for the track label"
+    )
     parser.add_argument(
         "--label",
         default="Policy C: observes beat phase, tempo and amplitude (PPO, "
@@ -459,17 +370,20 @@ def main():
         )
     env, runner, ckpt = mc.build_env(args.load_run, args.task, seconds, SEED)
     try:
-        if args.causal:
-            sched = CausalBeatSchedule(
-                beat_map, args.amp, args.lead_in, args.max_squat_hz, args.every,
-                args.parity, seconds - 0.5, env.dt, args.latency_ms / 1000.0,
-                args.pll_alpha, args.pll_gamma,
-            )  # fmt: skip
-        else:
-            sched = BeatSchedule(
-                beat_map, args.amp, args.lead_in, args.max_squat_hz, args.every,
-                args.parity, end_s=seconds - 0.5,
-            )  # fmt: skip
+        try:
+            if args.causal:
+                sched = CausalBeatSchedule(
+                    beat_map, args.amp, args.lead_in, args.max_squat_hz, args.every,
+                    args.parity, seconds - 0.5, env.dt, args.latency_ms / 1000.0,
+                    args.pll_alpha, args.pll_gamma,
+                )  # fmt: skip
+            else:
+                sched = BeatSchedule(
+                    beat_map, args.amp, args.lead_in, args.max_squat_hz, args.every,
+                    args.parity, end_s=seconds - 0.5, center=CENTER,
+                )  # fmt: skip
+        except ValueError as error:
+            raise SystemExit(str(error)) from None
         rec, dt = simulate(env, runner, sched, seconds, args.advance_s)
         metrics = analyse(rec, dt, sched, truth)
         metrics["provenance"] = mc.provenance(ckpt) | {
@@ -504,12 +418,18 @@ def main():
                 f"Live-tracker emulation: each beat reported {args.latency_ms:.0f} ms "
                 "late, phase from a PLL (no look-ahead) · numbers measured in this run"
             )
+        elif "grid" in beat_map.get("method", {}).get("tracker", ""):
+            note = (
+                "Beats: constant-tempo grid fitted offline to the audio file · squat "
+                "bottom on the beat · numbers measured in this run"
+            )
         else:
             note = (
                 "Beats from offline analysis of the audio file (librosa) · squat "
                 "bottom on the beat · numbers measured in this run"
             )
-        labels = (args.label, args.track_label, note)
+        font = track_font(args.track_label, args.label_font)
+        labels = (args.label, args.track_label, note, font)
         view = mc.OffscreenView(env._backend._mjm, W, H_RENDER)
 
         def frame(j):

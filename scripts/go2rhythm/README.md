@@ -113,6 +113,7 @@ gitignored. Videos need `ffmpeg` on PATH (or `--ffmpeg PATH` / `FFMPEG=...`).
 | `music_robustness.sh` | Phase source {offline, causal PLL at 50/100/200 ms} × beat jitter {0, 10, 20 ms} grid on the test track. |
 | `compare_evals.py`, `calibrate_advance.py` | Side-by-side evaluation reports; B′ advance calibration. |
 | `media_common.py` | Shared env/render/ffmpeg helpers. |
+| `beat_schedule.py` | Squat schedule from a beat map, in pure numpy: beat phase, squat frequency and amplitude over the song clock. The renderer uses it; a deployed policy can use the same code. |
 
 Rendering on WSL forces Mesa's software OpenGL, because WSLg's GPU path returned black frames.
 Elsewhere set `MUJOCO_GL` yourself: `egl` on a headless GPU machine, `osmesa` on CPU only.
@@ -122,12 +123,18 @@ Elsewhere set `MUJOCO_GL` yourself: `egl` on a headless GPU machine, `osmesa` on
 C's inputs are exactly what a beat tracker produces, beat phase and tempo, so music needs no
 retraining.
 
-- **Beats.** `beat_map.py` finds the beats. librosa's onset envelope peaks about 25 ms after a
-  drum attack, measured on the test track for both WAV and MP3, and the script subtracts it.
-  On the test track it finds 39 of 40 beats, with matched offsets of +0.1 ± 3.5 ms.
-- **Which beats are squats.** The renderer squats on every k-th beat. k ∈ {1, 2, 4} is the
-  smallest value that keeps the squat rate ≤ 1.6 Hz. For k > 1 it picks the beats with the
-  stronger kick-range onsets.
+- **Beats.** `beat_map.py` analyzes the file offline. With `--tempo auto` (default) it first
+  fits a constant-tempo grid, since studio recordings are usually sequenced at one fixed tempo.
+  It keeps the grid if at least 85 % of 16-beat windows agree with it within 30 ms. Otherwise
+  it falls back to librosa's dynamic-programming tracker, which follows tempo changes.
+- **Timing calibration.** librosa's onset envelope peaks after a drum attack. On the synthetic
+  test track (WAV and MP3 agree) the delay is 25.6 ms for tracker beats and 20.8 ms for grid
+  beats, and the script subtracts it. After that:
+  - tracker, whole test track with its tempo jump: 39 of 40 beats, +0.1 ± 3.5 ms;
+  - grid, the track's 124 BPM section: 24 of 24 beats, −0.3 ± 0.3 ms.
+- **Which beats are squats.** `beat_schedule.py` squats on every k-th beat. k ∈ {1, 2, 4} is
+  the smallest value that keeps the squat rate ≤ 1.6 Hz. For k > 1 it picks the beats that
+  carry the drums: the largest combined share of kick-range and full-band onset strength.
 - **Phase.** Between squat beats the phase advances linearly, so it stays continuous through
   tempo changes.
 
@@ -142,9 +149,54 @@ Test-track results (4 cm, 13 steady squats each); squat bottom minus true beat:
 - **Gain.** 1.01 for C and 0.95 for B′.
 - **PLL spread.** It comes mostly from the abrupt tempo jump: the first squat after it is about
   75–90 ms late, and the loop re-locks within two to three squats.
-- **Live audio.** Beats are found offline here, which suits a song played from a file. Live
-  audio needs an online tracker (e.g. BeatNet, madmom online) feeding the same PLL. Hardware
-  needs the deployment-matched policy and a calibration of the speaker/network latency.
+- **Live audio.** Beats are found offline here, which suits a song played from a file. A
+  microphone instead of a file needs an online tracker (e.g. BeatNet, madmom online) feeding
+  the same PLL.
+
+#### A real song
+
+Jay Chou's 发如雪, from a user-supplied MP3 that is not in the repository:
+
+- **Tempo.** The grid fit gives 116.00 BPM, constant over the whole 4:59: every 20 s section
+  stays within 8 ms of one grid. The local-tempo tracker jumped between 58, 116 and 232 BPM on
+  this song, which is why the grid is now tried first.
+- **Squat beats.** Kick and snare alternate on every second grid beat, so the robot squats at
+  0.967 Hz with each bottom on a drum hit. The strong-beat choice is the same in all 17
+  32-beat sections of the song.
+- **Result (C v6, 4 cm, simulation).**
+
+  | Clip | Steady squats | Squat bottom − beat | Gain | Max tilt |
+  |---|---|---|---|---|
+  | first chorus, 58–104 s | 38 | +4.0 ± 0.9 ms | 1.02 | 0.8° |
+  | whole song | 266 | +4.0 ± 0.3 ms | 1.02 | 0.8° |
+
+  All four feet stay loaded throughout. Beats re-detected in the rendered video's own audio
+  track match the squat beats within +0.2 ± 1.2 ms.
+
+```bash
+# beat map for a clip, then the video (a CJK track label picks up a system CJK font)
+uv run --no-project --python 3.11 --with librosa python scripts/go2rhythm/beat_map.py \
+    SONG.mp3 --out logs/go2rhythm_media/song_beats.json --start 58 --duration 46
+uv run --frozen scripts/go2rhythm/render_music_demo.py --beats logs/go2rhythm_media/song_beats.json \
+    --load_run Nov23_15-32-46_stance_v6 --track_label "ARTIST - TITLE"
+```
+
+#### From a file to the robot
+
+The planned hardware demo plays a known file, so it needs no live beat tracking:
+
+1. Analyze the file once with `beat_map.py`.
+2. At every control step, call `BeatSchedule.at(song_time)` for the phase, squat frequency
+   and amplitude. The song clock is the only run-time input.
+
+Still to do before hardware:
+
+- **Deployment code.** Merge the upstream deployment framework (`go2_deploy`, PR #28) and add
+  a `CustomConfig` for go2rhythm whose custom observations come from the schedule.
+- **Song clock.** A start signal that ties the song clock to the audio playback, plus one
+  measured offset for speaker and network latency.
+- **Policy.** A deployment-matched policy (gate G0). The deployment defaults are 100 Hz,
+  kp 30, kd 2 and a 95 ms action filter; these runs trained at 50 Hz, kp 20, kd 0.5, unfiltered.
 
 ## Working across branches
 
