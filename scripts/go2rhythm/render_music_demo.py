@@ -11,6 +11,12 @@ amplitude ramps up over two squats.
 With --causal the phase instead comes from a phase-locked loop that only sees
 beats already reported (each one --latency_ms late), emulating a live tracker.
 
+With --stream the command takes the hardware path: a conductor evaluates the
+schedule at 50 Hz, each datagram crosses a simulated network (delay, jitter,
+loss, an optional dropout), and the robot-side PhaseReceiver from
+go2_deploy/utility/phase_stream.py turns the datagrams into the policy inputs,
+with its amplitude cap, slew limit and timeout.
+
 Pass 1 simulates and measures each steady squat. It records the bottom time
 (minimum of the zero-phase low-passed base height, refined below the 20 ms
 step by a parabola fit) relative to its beat, plus per-cycle gain and lag.
@@ -38,6 +44,7 @@ import media_common as mc  # first: picks the OpenGL backend
 import numpy as np
 import torch
 from beat_schedule import BeatSchedule, CausalBeatSchedule
+from go2_deploy.utility.phase_stream import PhaseReceiver
 from PIL import Image, ImageDraw, ImageFont
 
 CENTER = 0.27
@@ -69,16 +76,57 @@ def track_font(label, explicit=None):
     return F_TITLE
 
 
+class StreamedCommand:
+    """The hardware command path in simulation: conductor, network, receiver.
+
+    The conductor evaluates the schedule at its send times. Each datagram
+    reaches the robot's PhaseReceiver after a random delay unless it is lost,
+    and the receiver output drives the policy, as on the robot.
+    """
+
+    def __init__(
+        self, sched, receiver, *, rate=50.0, latency_ms=1.0, jitter_ms=0.3,
+        loss=0.0, dropout=None, seed=0,
+    ):  # fmt: skip
+        self.sched, self.rx, self.period = sched, receiver, 1.0 / rate
+        self.latency, self.jitter = latency_ms / 1000.0, jitter_ms / 1000.0
+        self.loss, self.dropout = loss, dropout
+        self.rng = np.random.default_rng(seed)
+        self.pending = []  # (arrival time, message)
+        self.next_send, self.seq, self.sent, self.lost = 0.0, 0, 0, 0
+
+    def __call__(self, t):
+        while self.next_send <= t + 1e-9:
+            t_send = self.next_send
+            self.next_send += self.period
+            self.seq += 1
+            self.sent += 1
+            in_dropout = self.dropout and self.dropout[0] <= t_send < self.dropout[1]
+            if in_dropout or self.rng.random() < self.loss:
+                self.lost += 1
+                continue
+            phase, freq, amp = self.sched.at(t_send)
+            delay = max(0.0, self.latency + self.jitter * self.rng.standard_normal())
+            msg = {"seq": self.seq, "phase": phase, "freq": freq, "amp": amp}
+            self.pending.append((t_send + delay, msg | {"center": 0.0}))
+        self.pending.sort(key=lambda item: item[0])
+        while self.pending and self.pending[0][0] <= t:
+            arrival, msg = self.pending.pop(0)
+            self.rx.receive(msg, arrival)
+        phase, freq, amp, _ = self.rx.update(t)
+        return phase, freq, amp
+
+
 @torch.no_grad()
-def simulate(env, runner, sched, seconds, advance_s=0.0):
+def simulate(env, runner, command, seconds):
+    """Roll out the policy; command(t) gives (phase, freq, amp) at time t."""
     dt = env.dt
     data = env._backend._datas[0]
     rec = {"qpos": [data.qpos.copy()], "h": [float(env.base_height[0, 0])]}
-    rec.update(feet=[4], tilt=[0.0], term=[False])
+    rec.update(feet=[4], tilt=[0.0], term=[False], amp_cmd=[0.0])
     for k in range(round(seconds / dt)):
-        # A reactive policy can be fed the target advance_s early; metrics stay
-        # relative to the un-advanced beats.
-        phase, freq, amp = sched.at(k * dt + advance_s)
+        phase, freq, amp = command(k * dt)
+        rec["amp_cmd"].append(amp)
         env.commands[:] = 0.0
         env.squat_phase[:] = phase % (2 * math.pi)
         env.squat_freq[:] = freq
@@ -337,6 +385,26 @@ def main():
     )
     parser.add_argument("--pll_alpha", type=float, default=0.5)
     parser.add_argument("--pll_gamma", type=float, default=0.5)
+    parser.add_argument(
+        "--stream",
+        action="store_true",
+        help="hardware path: conductor -> simulated network -> PhaseReceiver",
+    )
+    parser.add_argument("--net_latency_ms", type=float, default=1.0)
+    parser.add_argument("--net_jitter_ms", type=float, default=0.3)
+    parser.add_argument("--net_loss", type=float, default=0.0, help="datagram loss")
+    parser.add_argument(
+        "--net_dropout",
+        type=float,
+        nargs=2,
+        default=None,
+        metavar=("START_S", "END_S"),
+        help="lose every datagram sent in this window (schedule clock)",
+    )
+    parser.add_argument("--net_seed", type=int, default=0)
+    parser.add_argument(
+        "--stream_amp_max", type=float, default=0.03, help="receiver amplitude cap"
+    )
     parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--ffmpeg", default=None)
     parser.add_argument("--preview", type=Path, default=None)
@@ -384,8 +452,43 @@ def main():
                 )  # fmt: skip
         except ValueError as error:
             raise SystemExit(str(error)) from None
-        rec, dt = simulate(env, runner, sched, seconds, args.advance_s)
+        streamed = None
+        if args.stream:
+            receiver = PhaseReceiver(port=None, amp_max=args.stream_amp_max)
+            streamed = StreamedCommand(
+                sched, receiver, latency_ms=args.net_latency_ms,
+                jitter_ms=args.net_jitter_ms, loss=args.net_loss,
+                dropout=args.net_dropout, seed=args.net_seed,
+            )  # fmt: skip
+
+            def command(t):
+                # The robot applies B′'s advance to the received phase.
+                phase, freq, amp = streamed(t)
+                return phase + 2 * math.pi * freq * args.advance_s, freq, amp
+
+        else:
+
+            def command(t):
+                # A reactive policy can be fed the target advance_s early;
+                # metrics stay relative to the un-advanced beats.
+                return sched.at(t + args.advance_s)
+
+        rec, dt = simulate(env, runner, command, seconds)
         metrics = analyse(rec, dt, sched, truth)
+        if streamed is not None:
+            metrics["stream"] = {
+                "datagrams_sent": streamed.sent,
+                "datagrams_lost": streamed.lost,
+                "late_or_duplicate": streamed.rx.rejected,
+                "max_commanded_amp_m": round(float(rec["amp_cmd"].max()), 4),
+            }
+            if args.net_dropout:
+                t = np.arange(len(rec["h"])) * dt
+                lo, hi = args.net_dropout
+                win = (t >= lo) & (t <= hi + 2.0)
+                metrics["stream"]["min_commanded_amp_in_dropout_m"] = round(
+                    float(rec["amp_cmd"][win].min()), 4
+                )
         metrics["provenance"] = mc.provenance(ckpt) | {
             "beat_map": str(args.beats.resolve()),
             "audio": beat_map.get("audio"),
@@ -398,7 +501,21 @@ def main():
                 "amp_m": args.amp,
                 "max_squat_hz": args.max_squat_hz,
                 "lead_in_s": args.lead_in,
-                "phase_source": "causal PLL" if args.causal else "offline beats",
+                "phase_source": (
+                    "causal PLL"
+                    if args.causal
+                    else "offline beats" + (" via phase stream" if args.stream else "")
+                ),
+                "stream_network": {
+                    "latency_ms": args.net_latency_ms,
+                    "jitter_ms": args.net_jitter_ms,
+                    "loss": args.net_loss,
+                    "dropout_s": args.net_dropout,
+                    "seed": args.net_seed,
+                    "receiver_amp_max_m": args.stream_amp_max,
+                }
+                if args.stream
+                else None,
                 "latency_ms": args.latency_ms if args.causal else None,
                 "pll_alpha": args.pll_alpha if args.causal else None,
                 "pll_gamma": args.pll_gamma if args.causal else None,
@@ -417,6 +534,12 @@ def main():
             note = (
                 f"Live-tracker emulation: each beat reported {args.latency_ms:.0f} ms "
                 "late, phase from a PLL (no look-ahead) · numbers measured in this run"
+            )
+        elif args.stream:
+            note = (
+                "Hardware command path: conductor -> simulated network "
+                f"({args.net_latency_ms:.0f} ms, {100 * args.net_loss:.0f} % loss) "
+                "-> robot PhaseReceiver · numbers measured in this run"
             )
         elif "grid" in beat_map.get("method", {}).get("tracker", ""):
             note = (

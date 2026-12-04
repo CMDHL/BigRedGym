@@ -1,4 +1,9 @@
-"""Fixed-tempo, in-place Go2 squat commands for the released stance-v6 actors."""
+"""In-place Go2 squat commands for the released stance-v6 actors.
+
+The default schedule is a fixed-tempo profile. With schedule_source = "stream"
+the squats instead follow a conductor over UDP (go2_deploy/utility/phase_stream.py),
+such as the laptop that plays a song with scripts/go2rhythm/stream_song.py.
+"""
 
 import math
 
@@ -6,6 +11,7 @@ import torch
 
 from go2_deploy.custom_implementation.custom_config import CustomConfig
 from go2_deploy.state import State
+from go2_deploy.utility.phase_stream import DEFAULT_PORT, PhaseReceiver
 
 
 class Go2RhythmDeploy(CustomConfig):
@@ -50,18 +56,35 @@ class Go2RhythmDeploy(CustomConfig):
     steady_s = 4.0
     advance_s = 0.0
 
+    # Squat command source. "fixed" plays the profile above. "stream" follows
+    # the newest UDP squat command on stream_port and ramps down to standing
+    # when the stream stops. The limits below apply whatever the conductor sends.
+    schedule_source = "fixed"
+    stream_port = DEFAULT_PORT
+    stream_amp_max = 0.03  # [m] start hardware music trials at 2 to 3 cm
+    stream_freq_range = (0.5, 1.5)  # [Hz]
+    stream_timeout_s = 0.5
+    _receiver = None
+
     def get_custom_buffers_dict(self):
         return {
             "rhythm_start": None,
             "rhythm_previous_tick": None,
             "rhythm_phase": 0.0,
             "rhythm_amplitude": 0.0,
+            "rhythm_frequency": self.frequency_hz,
+            "rhythm_center": self.center_offset_m,
         }
 
     def update_custom_buffers(self, main_controller, t):
         if main_controller._state is not State.CUSTOM_CTRL:
             for name, value in self.get_custom_buffers_dict().items():
                 setattr(main_controller, name, value)
+            if self._receiver is not None:
+                self._receiver.reset()  # re-entering custom control ramps in again
+            return
+        if self.schedule_source == "stream":
+            self._update_from_stream(main_controller, t)
             return
 
         # Recovery and e-stop stop the course control loop. A gap restarts
@@ -82,6 +105,26 @@ class Go2RhythmDeploy(CustomConfig):
         )
         main_controller.rhythm_amplitude = self.amplitude_m * envelope
 
+    def _stream(self):
+        if self._receiver is None:
+            self._receiver = PhaseReceiver(
+                self.stream_port,
+                timeout_s=self.stream_timeout_s,
+                freq_range=self.stream_freq_range,
+                amp_max=self.stream_amp_max,
+            )
+        return self._receiver
+
+    def _update_from_stream(self, main_controller, t):
+        phase, freq, amp, center = self._stream().update(t)
+        # B′ reads the height target advance_s ahead; C uses advance_s = 0.
+        main_controller.rhythm_phase = (phase + math.tau * freq * self.advance_s) % (
+            math.tau
+        )
+        main_controller.rhythm_frequency = freq
+        main_controller.rhythm_amplitude = amp
+        main_controller.rhythm_center = center
+
     def get_custom_obs_pieces(self):
         return {
             "squat_phase_obs": self._phase_obs,
@@ -95,15 +138,17 @@ class Go2RhythmDeploy(CustomConfig):
         phase = main_controller.rhythm_phase
         return torch.tensor([math.sin(phase), math.cos(phase)])
 
-    def _frequency_obs(self, main_controller, lowstate_msg):
-        return torch.tensor([self.frequency_hz])
+    @staticmethod
+    def _frequency_obs(main_controller, lowstate_msg):
+        return torch.tensor([main_controller.rhythm_frequency])
 
     @staticmethod
     def _amplitude_obs(main_controller, lowstate_msg):
         return torch.tensor([main_controller.rhythm_amplitude])
 
-    def _center_obs(self, main_controller, lowstate_msg):
-        return torch.tensor([self.center_offset_m])
+    @staticmethod
+    def _center_obs(main_controller, lowstate_msg):
+        return torch.tensor([main_controller.rhythm_center])
 
 
 class Go2RhythmReactiveDeploy(Go2RhythmDeploy):
@@ -115,8 +160,9 @@ class Go2RhythmReactiveDeploy(Go2RhythmDeploy):
     def get_custom_obs_pieces(self):
         return {"height_target_offset": self._height_target_obs}
 
-    def _height_target_obs(self, main_controller, lowstate_msg):
-        height_offset = self.center_offset_m - (
+    @staticmethod
+    def _height_target_obs(main_controller, lowstate_msg):
+        height_offset = main_controller.rhythm_center - (
             main_controller.rhythm_amplitude * math.cos(main_controller.rhythm_phase)
         )
         return torch.tensor([height_offset])

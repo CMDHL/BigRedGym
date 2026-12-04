@@ -237,3 +237,54 @@ def test_stance_v6_observations_and_trial_restart(task_name):
     assert controller.rhythm_amplitude == 0.0
     impl.update_custom_buffers(controller, 112.0)
     assert controller.rhythm_start == 112.0
+
+
+@pytest.mark.parametrize("task_name", ["go2rhythm", "go2rhythm_reactive"])
+def test_stance_v6_stream_schedule_follows_the_conductor(task_name):
+    from go2_deploy.utility.phase_stream import decode, encode
+
+    impl = load_custom_impl(task_name)
+    impl.schedule_source = "stream"
+    impl.stream_port = 0  # any free port
+    cfg = DeployConfig(impl)
+    controller = SimpleNamespace(
+        cfg=cfg,
+        obs_vec_size=cfg.obs_dim(),
+        last_action=torch.zeros(2, 12),
+        _state=State.CUSTOM_CTRL,
+        **impl.get_custom_buffers_dict(),
+    )
+    try:
+        impl.update_custom_buffers(controller, 100.0)
+        assert controller.rhythm_amplitude == 0.0  # nothing received: stand
+
+        # A 1 Hz, 2 cm conductor with a +1 cm center, one datagram per tick.
+        for tick in range(151):
+            t = 100.0 + tick / 50
+            phase = math.tau * (t - 100.0) % math.tau
+            datagram = encode(tick + 1, phase, 1.0, 0.02, 0.01, t_send=t)
+            impl._receiver.receive(decode(datagram), t)
+            impl.update_custom_buffers(controller, t)
+        assert controller.rhythm_amplitude == pytest.approx(0.02)  # ramped in
+        obs = deploy_utility.lowstate_to_obs(controller, _message())
+        if task_name == "go2rhythm":
+            # 3 s into the stream the phase is back at a squat bottom.
+            torch.testing.assert_close(
+                obs[42:], torch.tensor([0.0, 1.0, 0.5, 0.4, 0.25]), atol=1e-5, rtol=0
+            )
+        else:
+            ahead = math.tau * 1.0 * 0.013
+            want = (0.01 - 0.02 * math.cos(ahead)) / 0.08
+            assert obs[42].item() == pytest.approx(want, abs=1e-6)
+
+        # The conductor stops: hold 0.5 s, then ramp down to standing.
+        for tick in range(151, 251):
+            impl.update_custom_buffers(controller, 100.0 + tick / 50)
+        assert controller.rhythm_amplitude == 0.0
+
+        controller._state = State.INTERMEDIATE
+        impl.update_custom_buffers(controller, 105.02)
+        assert impl._receiver.packet is None
+        assert controller.rhythm_frequency == impl.frequency_hz
+    finally:
+        impl._receiver.close()
