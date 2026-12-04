@@ -8,6 +8,7 @@ advance (B′+adv) and a rule-based IK/PD simulation baseline.
 - [Proposal v13 (PDF)](docs/rhythm_squatting_proposal_v13.pdf) and its [source](docs/rhythm_squatting_proposal_v13.md)
 - [Simulation assessment and evidence](docs/results/go2rhythm/README.md)
 - [Deployment and checkpoint instructions](docs/go2rhythm-hardware.md) for course staff
+- [Music following](docs/results/go2rhythm/music-v6/summary.md): the squats follow a song's beats; on hardware the laptop that plays the song streams the squat command ([H4 stream mode](docs/go2rhythm-hardware.md#music-demo-stage-h4-stream-mode))
 - [Assignment 6 Draft PR #40](https://github.com/LampLighterLab/BigRedGym/pull/40)
 - [Assignment 6 handoff](docs/assignment-6-handoff.md) and [submission copy](docs/assignment-6-rhythm-draft.md)
 

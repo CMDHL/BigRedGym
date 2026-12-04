@@ -2,6 +2,7 @@
 
 - [Proposal v13 analysis](proposal-v13/summary.md) and its [summary tables](proposal-v13/)
 - [Per-foot GRF follow-up](grf-followup/summary.md)
+- [Music following with the v6 policies](music-v6/summary.md), including the hardware command path in simulation
 - [Earlier v6 metronome recording metrics](previous-v6/)
 - [Evaluation handoff](../../ikpd-baseline-handoff.md)
 - [Private results release](https://github.com/HuaijinPeter/BigRedGym/releases/tag/go2rhythm-results-v13)

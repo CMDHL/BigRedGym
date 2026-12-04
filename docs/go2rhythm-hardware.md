@@ -93,6 +93,71 @@ Use the course stop procedure and the proposal's tilt, joint-margin,
 temperature, slip/noise and communication-loss abort criteria. H0 and all
 grounded testing require staff review.
 
+## Music demo (stage H4): stream mode
+
+The robot squats to a song that the laptop plays. The beats are computed from the
+audio file in advance, so no microphone is involved.
+
+- **Laptop (conductor).** It plays the clip and sends the current squat command 50
+  times a second: beat phase, frequency, amplitude and center offset. Each command is
+  one UDP datagram to port 9870 on the Jetson, over the ethernet cable.
+- **Robot.** The deployment follows the newest command
+  ([phase_stream.py](../go2_deploy/utility/phase_stream.py)). Everything else, the
+  actor and its observations, is unchanged.
+
+Run H0–H3 first, as the proposal requires. H4 uses clips of at most 60 s, at about
+1 Hz and 2–3 cm. This corresponds to the readiness cells (0.75–1.25 Hz, 2–3 cm),
+which passed 60/60 in randomized simulation.
+
+1. **Make the beat map** for a clip of the song. Prefer a section with a steady drum
+   beat, such as a chorus:
+
+   ```bash
+   uv run --no-project --python 3.11 --with librosa python scripts/go2rhythm/beat_map.py \
+       SONG.mp3 --out logs/go2rhythm_media/song_beats.json --start 58 --duration 46
+   ```
+
+2. **Switch the team implementation to stream mode** before syncing:
+   `schedule_source = "stream"` in
+   [zm73_hh833.py](../go2_deploy/custom_implementation/zm73_hh833.py). Then export and
+   deploy the bundle as above. In custom control, with no stream, the robot holds the
+   0.27 m center at zero amplitude.
+3. **Start the conductor** on the laptop. On Linux it needs `sudo apt install
+   libportaudio2`. Use a wired speaker: Bluetooth adds its own delay. The squats ramp
+   in over the first two squat beats.
+
+   ```bash
+   uv run --frozen --with sounddevice python scripts/go2rhythm/stream_song.py \
+       --beats logs/go2rhythm_media/song_beats.json --robot 192.168.123.18 --amp 0.02
+   ```
+
+4. **Align by eye and ear.** `]` makes the squats 10 ms earlier and `[` 10 ms later.
+   Note the final offset, which is printed and logged, and pass it later as
+   `--offset_ms`. Every datagram is logged to a CSV next to the beat map.
+5. **Stop.** `q` on the laptop ramps the robot down to standing. The remote's `X`
+   remains the e-stop.
+
+The robot enforces its own limits, whatever the laptop sends:
+
+- amplitude at most `stream_amp_max` (3 cm), and within the training acceleration cap;
+- frequency between 0.5 and 1.5 Hz;
+- amplitude changes of at most 2 cm/s;
+- a ramp down to standing when no datagram arrives for 0.5 s, for example if the
+  laptop stops or the cable is pulled;
+- after leaving custom control, a fresh ramp-in.
+
+Measure timing from a video with sound, plus the deployment and conductor logs.
+
+**Evidence so far.** In simulation the stream path matched the direct schedule's
+timing, plus the network delay. A 1.5 s loss of datagrams ramped the amplitude down
+safely; see [music results](results/go2rhythm/music-v6/summary.md).
+
+**Not yet checked on the robot:**
+
+- the sound card's reported output timing;
+- Wi-Fi instead of the cable;
+- the actual squat delay, which the offset absorbs.
+
 ## Offline validation
 
 Both released actors exported and reloaded as TorchScript. For each actor,
