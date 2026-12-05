@@ -102,6 +102,45 @@ timeout.
 - **Contact.** All four feet stayed loaded in every row.
 - **Full table.** `faruxue_command_path.csv`.
 
+## Microphone listener feasibility (simulated microphone)
+
+In the precomputed-beat demo the robot does not hear the music. It follows the laptop's
+playback clock. `scripts/go2rhythm/listener_feasibility.py` asks whether a listener could
+follow the beat from a microphone instead, without knowing the song.
+
+- **Microphone model.** The clip is given a speaker-to-mic delay, reverb, and pink-ish
+  noise plus a 120 Hz hum at the listed SNR.
+- **Tracker.** It is causal and sees audio up to 50 ms before now. Every 0.25 s it
+  re-estimates tempo from the last 6 s, folds half- and double-tempo estimates back, and
+  refines period and phase with a comb fit. A phase-locked loop turns the estimates into a
+  beat clock.
+- **Scoring.** Each true beat, as it reaches the mic, is compared with the prediction made
+  0.2–0.4 s earlier. That is when the robot would have to be told.
+
+The clip is the 发如雪 first chorus (58–104 s). The switch row plays 20 s of it, then the
+124 BPM section of the synthetic test track.
+
+| Condition | Lock after | Error after lock | Within ±35 ms |
+| --- | ---: | ---: | ---: |
+| Clean, no delay | 3.8 s | +4.6 ± 4.2 ms | 100 % |
+| Room: 150 ms delay, reverb, SNR 15 dB | 3.4 s | +6.8 ± 4.0 ms | 100 % |
+| Noisy room: 150 ms delay, reverb, SNR 5 dB | 11.2 s | +9.1 ± 3.1 ms | 100 % |
+| Very noisy: 150 ms delay, reverb, SNR 0 dB | 18.4 s | +12.0 ± 5.9 ms | 100 % |
+| Song switch at 20 s, room SNR 15 dB | re-lock 6.9 s after the switch | +17.2 ± 2.8 ms | 100 % |
+
+- **Lock.** A condition counts as locked from the first beat after which ≥ 90 % of the
+  remaining beats, and the next four, are within ±35 ms. The error is measured from 2 s
+  after lock.
+- **Constant lag.** The mean error is a fixed lag that an offset can remove.
+- **Two estimator details mattered.** The tempogram alone lands between its 114.8 and
+  117.5 BPM bins and reports half tempo after the switch. Octave folding and the comb's
+  period refinement fixed both.
+- **Not tested.** No real microphone, speaker or room was used. The robot's own motor
+  noise, which is periodic with the squats, is not modeled. Neither are songs without a
+  steady drum beat, choosing the squat beat from audio, or standing still when the music
+  stops.
+- **Full table.** `listener_feasibility.csv`.
+
 ## Reproduce
 
 ```bash
@@ -110,6 +149,8 @@ uv run --no-project --python 3.11 --with librosa python scripts/go2rhythm/beat_m
 uv run --frozen scripts/go2rhythm/render_music_demo.py --beats logs/go2rhythm_media/song_beats.json \
     --load_run Nov23_15-32-46_stance_v6 --amp 0.03 --stream --metrics_only
 scripts/go2rhythm/music_robustness.sh Nov23_15-32-46_stance_v6
+uv run --no-project --python 3.11 --with librosa python scripts/go2rhythm/listener_feasibility.py \
+    --audio SONG.mp3 --truth logs/go2rhythm_media/song_beats.json --start 58 --duration 46
 ```
 
 ## Local copies and exclusions

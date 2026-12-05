@@ -88,6 +88,7 @@ Run them from the repository root. Outputs go to `logs/`, which is gitignored. V
 | `beat_map.py` | Offline beat tracking of an audio file: a constant-tempo grid when the tempo is constant, librosa's tracker otherwise (run with `uv run --no-project --with librosa`). |
 | `beat_schedule.py` | Squat schedule from a beat map (pure numpy): which beats are squats, phase, frequency, amplitude ramps and caps. Shared by the demos and the conductor. |
 | `stream_song.py` | Conductor for the hardware music demo: plays the clip and streams the squat command to the robot over UDP (see the [hardware notes](../../docs/go2rhythm-hardware.md)). |
+| `listener_feasibility.py` | Offline study: can a causal tracker follow the beat from a (simulated) microphone, without knowing the song? Lock time, error and re-lock after a song switch. |
 | `make_test_track.py`, `music_robustness.sh` | Synthetic drum track with known beats; beat-jitter × phase-source grid on it. |
 | `squat_to_song.sh` | One command from an audio file to a simulated video. |
 | `media_common.py` | Shared environment, offscreen rendering and ffmpeg helpers. |
