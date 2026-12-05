@@ -59,7 +59,7 @@ def decode(data):
         out = {"seq": int(msg["seq"])}
         for key in FIELDS:
             out[key] = float(msg[key])
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):
         return None
     if not all(math.isfinite(out[key]) for key in FIELDS):
         return None
@@ -82,6 +82,7 @@ class PhaseSender:
         self.seq += 1
         datagram = encode(self.seq, phase, freq, amp, center, song_s)
         self.sock.sendto(datagram, self.address)
+        return self.seq
 
     def close(self):
         self.sock.close()

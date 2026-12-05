@@ -138,7 +138,8 @@ class AudioClock:
         return frame / self.rate + (t - (dac + self.clock_offset))
 
     def finished(self, t):
-        return self.next_frame >= len(self.pcm)
+        song_s = self.song_s(t)
+        return song_s is not None and song_s >= len(self.pcm) / self.rate
 
     def stop(self):
         self.stream.stop()
@@ -237,7 +238,10 @@ def main():
     )
     with open(log_path, "w", newline="") as handle:
         log = csv.writer(handle)
-        log.writerow(["t_send", "song_s", "offset_ms", "phase", "freq", "amp"])
+        log.writerow([
+            "t_send", "song_s", "offset_ms", "phase", "freq", "amp",
+            "seq", "audio_s", "center", "fading",
+        ])  # fmt: skip
         clock.start()
         quit_at = None
         phase, freq = command(sched, None)[:2]
@@ -254,17 +258,18 @@ def main():
                 )
                 if quit_at is None and ("q" in keys_pressed or clock.finished(now)):
                     quit_at = now
-                song = clock.song_s(now)
-                if song is not None:
-                    song += offset
+                audio_s = clock.song_s(now)
+                song = None if audio_s is None else audio_s + offset
                 phase, freq, amp = command(sched, song)
                 if quit_at is not None:
                     amp = 0.0
-                sender.send(phase, freq, amp, args.center, song_s=song)
+                seq = sender.send(phase, freq, amp, args.center, song_s=song)
                 log.writerow(
                     [f"{now:.6f}", "" if song is None else f"{song:.6f}",
                      f"{1000 * offset:.1f}", f"{phase:.6f}", f"{freq:.6f}",
-                     f"{amp:.5f}"]
+                     f"{amp:.5f}", seq,
+                     "" if audio_s is None else f"{audio_s:.6f}",
+                     f"{args.center:.5f}", quit_at is not None]
                 )  # fmt: skip
                 if now >= next_print:
                     shown = "-" if song is None else f"{song:6.2f} s"

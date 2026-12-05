@@ -1,11 +1,12 @@
 """In-place Go2 squat commands for the released stance-v6 actors.
 
-The default schedule is a fixed-tempo profile. With schedule_source = "stream"
-the squats instead follow a conductor over UDP (go2_deploy/utility/phase_stream.py),
+The default schedule is a fixed-tempo profile. With GO2_RHYTHM_TRIAL set,
+the squats follow a conductor over UDP (go2_deploy/utility/phase_stream.py),
 such as the laptop that plays a song with scripts/go2rhythm/stream_song.py.
 """
 
 import math
+import os
 
 import torch
 
@@ -14,23 +15,7 @@ from go2_deploy.state import State
 from go2_deploy.utility.phase_stream import DEFAULT_PORT, PhaseReceiver
 
 
-class Go2RhythmDeploy(CustomConfig):
-    task_name = "go2rhythm"
-    proprioception = [
-        "base_ang_vel",
-        "projected_gravity",
-        "dof_pos_obs",
-        "dof_vel",
-        "dof_pos_target",
-    ]
-    custom_obs_sizes = {
-        "squat_phase_obs": 2,
-        "squat_freq": 1,
-        "squat_amp": 1,
-        "squat_center_offset": 1,
-    }
-    obs_vector = proprioception + list(custom_obs_sizes)
-
+class _RhythmSchedule:
     # Saved stance-v6 settings. FL, FR, RL, RR; hip, thigh, calf.
     default_dof_pos = 4 * [0.0, 0.9494, -1.8988]
     ctrl_freq = 50
@@ -43,10 +28,6 @@ class Go2RhythmDeploy(CustomConfig):
         dof_pos_obs = 4 * [1.0472, 2.53075, 0.94247]
         dof_vel = 4 * [2.0, 2.0, 4.0]
         dof_pos_target = 4 * [0.2, 0.3, 0.3]
-        squat_freq = 2.0
-        squat_amp = 0.05
-        squat_center_offset = 0.04
-        height_target_offset = 0.08
 
     frequency_hz = 0.75
     amplitude_m = 0.01
@@ -64,7 +45,32 @@ class Go2RhythmDeploy(CustomConfig):
     stream_amp_max = 0.03  # [m] start hardware music trials at 2 to 3 cm
     stream_freq_range = (0.5, 1.5)  # [Hz]
     stream_timeout_s = 0.5
-    _receiver = None
+    control_log_fields = (
+        "rhythm_phase",
+        "rhythm_frequency",
+        "rhythm_amplitude",
+        "rhythm_center",
+        "rhythm_packet_seq",
+        "rhythm_packet_age_s",
+        "rhythm_stream_timed_out",
+    )
+
+    def __init__(self):
+        self._receiver = None
+        self.trial_id = os.environ.get("GO2_RHYTHM_TRIAL")
+        if self.trial_id:
+            self.schedule_source = "stream"
+
+    def get_log_metadata(self):
+        return {
+            "trial_id": self.trial_id,
+            "schedule_source": self.schedule_source,
+            "advance_s": self.advance_s,
+            "stream_port": self.stream_port,
+            "stream_amp_max_m": self.stream_amp_max,
+            "stream_freq_range_hz": self.stream_freq_range,
+            "stream_timeout_s": self.stream_timeout_s,
+        }
 
     def get_custom_buffers_dict(self):
         return {
@@ -74,6 +80,9 @@ class Go2RhythmDeploy(CustomConfig):
             "rhythm_amplitude": 0.0,
             "rhythm_frequency": self.frequency_hz,
             "rhythm_center": self.center_offset_m,
+            "rhythm_packet_seq": None,
+            "rhythm_packet_age_s": None,
+            "rhythm_stream_timed_out": None,
         }
 
     def update_custom_buffers(self, main_controller, t):
@@ -83,16 +92,17 @@ class Go2RhythmDeploy(CustomConfig):
             if self._receiver is not None:
                 self._receiver.reset()  # re-entering custom control ramps in again
             return
-        if self.schedule_source == "stream":
-            self._update_from_stream(main_controller, t)
-            return
-
-        # Recovery and e-stop stop the course control loop. A gap restarts
-        # the schedule when the hook never saw a tick outside custom control.
+        # Recovery and e-stop can stop the loop between two custom ticks.
         previous = main_controller.rhythm_previous_tick
         if previous is None or t - previous > 0.25:
             main_controller.rhythm_start = t
+            if self._receiver is not None:
+                self._receiver.reset()
         main_controller.rhythm_previous_tick = t
+
+        if self.schedule_source == "stream":
+            self._update_from_stream(main_controller, t)
+            return
 
         elapsed = t - main_controller.rhythm_start
         beat_time = max(0.0, elapsed + self.advance_s - self.stand_s)
@@ -116,7 +126,8 @@ class Go2RhythmDeploy(CustomConfig):
         return self._receiver
 
     def _update_from_stream(self, main_controller, t):
-        phase, freq, amp, center = self._stream().update(t)
+        receiver = self._stream()
+        phase, freq, amp, center = receiver.update(t)
         # B′ reads the height target advance_s ahead; C uses advance_s = 0.
         main_controller.rhythm_phase = (phase + math.tau * freq * self.advance_s) % (
             math.tau
@@ -124,6 +135,39 @@ class Go2RhythmDeploy(CustomConfig):
         main_controller.rhythm_frequency = freq
         main_controller.rhythm_amplitude = amp
         main_controller.rhythm_center = center
+        if receiver.packet is not None:
+            main_controller.rhythm_packet_seq = receiver.packet["seq"]
+            main_controller.rhythm_packet_age_s = max(0.0, t - receiver.t_packet)
+        else:
+            main_controller.rhythm_packet_seq = None
+            main_controller.rhythm_packet_age_s = None
+        main_controller.rhythm_stream_timed_out = receiver.timed_out(t)
+
+
+class Go2RhythmDeploy(_RhythmSchedule, CustomConfig):
+    task_name = "go2rhythm"
+    obs_vector = [
+        "base_ang_vel",
+        "projected_gravity",
+        "dof_pos_obs",
+        "dof_vel",
+        "dof_pos_target",
+        "squat_phase_obs",
+        "squat_freq",
+        "squat_amp",
+        "squat_center_offset",
+    ]
+    custom_obs_sizes = {
+        "squat_phase_obs": 2,
+        "squat_freq": 1,
+        "squat_amp": 1,
+        "squat_center_offset": 1,
+    }
+
+    class DeployScaling(_RhythmSchedule.DeployScaling):
+        squat_freq = 2.0
+        squat_amp = 0.05
+        squat_center_offset = 0.04
 
     def get_custom_obs_pieces(self):
         return {
@@ -151,11 +195,21 @@ class Go2RhythmDeploy(CustomConfig):
         return torch.tensor([main_controller.rhythm_center])
 
 
-class Go2RhythmReactiveDeploy(Go2RhythmDeploy):
+class Go2RhythmReactiveDeploy(_RhythmSchedule, CustomConfig):
     task_name = "go2rhythm_reactive"
+    obs_vector = [
+        "base_ang_vel",
+        "projected_gravity",
+        "dof_pos_obs",
+        "dof_vel",
+        "dof_pos_target",
+        "height_target_offset",
+    ]
     custom_obs_sizes = {"height_target_offset": 1}
-    obs_vector = Go2RhythmDeploy.proprioception + list(custom_obs_sizes)
-    advance_s = 0.013  # Set to zero for uncompensated B′.
+    advance_s = 0.013
+
+    class DeployScaling(_RhythmSchedule.DeployScaling):
+        height_target_offset = 0.08
 
     def get_custom_obs_pieces(self):
         return {"height_target_offset": self._height_target_obs}

@@ -266,6 +266,9 @@ def test_stance_v6_stream_schedule_follows_the_conductor(task_name):
             impl._receiver.receive(decode(datagram), t)
             impl.update_custom_buffers(controller, t)
         assert controller.rhythm_amplitude == pytest.approx(0.02)  # ramped in
+        assert controller.rhythm_packet_seq == 151
+        assert controller.rhythm_packet_age_s == 0.0
+        assert not controller.rhythm_stream_timed_out
         obs = deploy_utility.lowstate_to_obs(controller, _message())
         if task_name == "go2rhythm":
             # 3 s into the stream the phase is back at a squat bottom.
@@ -282,8 +285,14 @@ def test_stance_v6_stream_schedule_follows_the_conductor(task_name):
             impl.update_custom_buffers(controller, 100.0 + tick / 50)
         assert controller.rhythm_amplitude == 0.0
 
+        # The course loop can stop in recovery without ever calling the hook.
+        impl.update_custom_buffers(controller, 106.0)
+        assert controller.rhythm_packet_seq is None
+        assert controller.rhythm_amplitude == 0.0
+        assert controller.rhythm_stream_timed_out
+
         controller._state = State.INTERMEDIATE
-        impl.update_custom_buffers(controller, 105.02)
+        impl.update_custom_buffers(controller, 106.02)
         assert impl._receiver.packet is None
         assert controller.rhythm_frequency == impl.frequency_hz
     finally:

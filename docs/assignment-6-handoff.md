@@ -9,8 +9,8 @@ transitions to beat-synchronized squatting on a standing Go2.
 - [Assignment 6 Draft PR #40](https://github.com/LampLighterLab/BigRedGym/pull/40)
   is open against `LampLighterLab/BigRedGym:main`. Its head is
   `CMDHL:assignment-6-rhythm-squat` because the public team repository is
-  standalone. The fork branch starts with a snapshot of the submitted team
-  tree, credited to both contributors.
+  standalone. The submission branch uses the original team commits and
+  ships policy C. Both policies were originally part of #40.
 - [Original PR #23](https://github.com/LampLighterLab/BigRedGym/pull/23) was
   the walk-to-crouch draft. The
   [comment on #23](https://github.com/LampLighterLab/BigRedGym/pull/23#issuecomment-7387515694)
@@ -45,11 +45,10 @@ transitions to beat-synchronized squatting on a standing Go2.
 
 C and B′+adv passed 60/60 joint synchronization and safety trials per
 simulation readiness cell at 0.75, 1.0 and 1.25 Hz and at 2 and 3 cm, with
-one training seed per policy. The first hardware profile is a 0.75 Hz,
-1 cm supervised suspended trial. Staff approval and physical testing,
-including motor limits and timing, are pending. Later tempo changes and
-music playback need a separate hardware profile. The IK/PD baseline was
-evaluated in simulation.
+one training seed per policy. This session focuses on H4 after the staff-led
+initial checks. Start with C and repeat with B′+adv under the same music
+conditions. See the [H4 runbook](go2rhythm-hardware.md#h4-in-upson-522) and
+[music-v6 results](results/go2rhythm/music-v6/summary.md).
 
 ## Remaining course steps
 

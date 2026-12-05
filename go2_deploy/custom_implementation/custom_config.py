@@ -18,6 +18,10 @@ class CustomConfig(ABC):
     kp = 30.0
     kd = 2.0
     exp_moving_avg = True
+    control_log_fields = ()
+
+    def get_log_metadata(self) -> dict:
+        return {}
 
     # Class attributes every subclass must define, with their expected types.
     REQUIRED_ATTRIBUTES = {
