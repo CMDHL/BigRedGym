@@ -1,4 +1,4 @@
-"""In-place Go2 squat commands for the released stance-v6 actors.
+"""In-place Go2 squat commands for the released stance-v6 actor.
 
 The default schedule is a fixed-tempo profile. With GO2_RHYTHM_TRIAL set,
 the squats follow a conductor over UDP (go2_deploy/utility/phase_stream.py),
@@ -197,30 +197,3 @@ class Go2RhythmDeploy(_RhythmSchedule, CustomConfig):
     @staticmethod
     def _center_obs(main_controller, lowstate_msg):
         return torch.tensor([main_controller.rhythm_center])
-
-
-class Go2RhythmReactiveDeploy(_RhythmSchedule, CustomConfig):
-    task_name = "go2rhythm_reactive"
-    obs_vector = [
-        "base_ang_vel",
-        "projected_gravity",
-        "dof_pos_obs",
-        "dof_vel",
-        "dof_pos_target",
-        "height_target_offset",
-    ]
-    custom_obs_sizes = {"height_target_offset": 1}
-    advance_s = 0.013
-
-    class DeployScaling(_RhythmSchedule.DeployScaling):
-        height_target_offset = 0.08
-
-    def get_custom_obs_pieces(self):
-        return {"height_target_offset": self._height_target_obs}
-
-    @staticmethod
-    def _height_target_obs(main_controller, lowstate_msg):
-        height_offset = main_controller.rhythm_center - (
-            main_controller.rhythm_amplitude * math.cos(main_controller.rhythm_phase)
-        )
-        return torch.tensor([height_offset])

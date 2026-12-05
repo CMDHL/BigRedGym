@@ -197,7 +197,7 @@ def test_existing_lowcmd_receives_permuted_unrestricted_targets_and_scaled_gains
     assert all(motor.q == 0.0 for motor in command.motor_cmd[12:])
 
 
-@pytest.mark.parametrize("task_name", ["go2rhythm", "go2rhythm_reactive"])
+@pytest.mark.parametrize("task_name", ["go2rhythm"])
 def test_stance_v6_observations_and_trial_restart(task_name):
     impl = load_custom_impl(task_name)
     cfg = DeployConfig(impl)
@@ -239,7 +239,7 @@ def test_stance_v6_observations_and_trial_restart(task_name):
     assert controller.rhythm_start == 112.0
 
 
-@pytest.mark.parametrize("task_name", ["go2rhythm", "go2rhythm_reactive"])
+@pytest.mark.parametrize("task_name", ["go2rhythm"])
 def test_stance_v6_stream_schedule_follows_the_conductor(task_name):
     from go2_deploy.utility.phase_stream import decode, encode
 
