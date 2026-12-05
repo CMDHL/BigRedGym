@@ -1,4 +1,4 @@
-"""In-place Go2 squat commands for the released stance-v6 actors.
+"""In-place Go2 squat commands for the released stance-v6 actor.
 
 The default schedule is a fixed-tempo profile. With GO2_RHYTHM_TRIAL set,
 the squats follow a conductor over UDP (go2_deploy/utility/phase_stream.py),
@@ -146,57 +146,6 @@ class _RhythmSchedule:
             main_controller.rhythm_packet_seq = None
             main_controller.rhythm_packet_age_s = None
         main_controller.rhythm_stream_timed_out = receiver.timed_out(t)
-
-
-class Go2RhythmDeploy(_RhythmSchedule, CustomConfig):
-    task_name = "go2rhythm"
-    obs_vector = [
-        "base_ang_vel",
-        "projected_gravity",
-        "dof_pos_obs",
-        "dof_vel",
-        "dof_pos_target",
-        "squat_phase_obs",
-        "squat_freq",
-        "squat_amp",
-        "squat_center_offset",
-    ]
-    custom_obs_sizes = {
-        "squat_phase_obs": 2,
-        "squat_freq": 1,
-        "squat_amp": 1,
-        "squat_center_offset": 1,
-    }
-
-    class DeployScaling(_RhythmSchedule.DeployScaling):
-        squat_freq = 2.0
-        squat_amp = 0.05
-        squat_center_offset = 0.04
-
-    def get_custom_obs_pieces(self):
-        return {
-            "squat_phase_obs": self._phase_obs,
-            "squat_freq": self._frequency_obs,
-            "squat_amp": self._amplitude_obs,
-            "squat_center_offset": self._center_obs,
-        }
-
-    @staticmethod
-    def _phase_obs(main_controller, lowstate_msg):
-        phase = main_controller.rhythm_phase
-        return torch.tensor([math.sin(phase), math.cos(phase)])
-
-    @staticmethod
-    def _frequency_obs(main_controller, lowstate_msg):
-        return torch.tensor([main_controller.rhythm_frequency])
-
-    @staticmethod
-    def _amplitude_obs(main_controller, lowstate_msg):
-        return torch.tensor([main_controller.rhythm_amplitude])
-
-    @staticmethod
-    def _center_obs(main_controller, lowstate_msg):
-        return torch.tensor([main_controller.rhythm_center])
 
 
 class Go2RhythmReactiveDeploy(_RhythmSchedule, CustomConfig):
