@@ -23,7 +23,30 @@ torque and no action EMA. Joystick velocity commands do not enter the policy.
 The standard RC controls apply, including **A** for custom control and
 **X** for e-stop.
 
-See the [team H4 runbook](https://github.com/HuaijinPeter/BigRedGym/blob/dev/docs/go2rhythm-hardware.md#h4-in-upson-522)
-for the matched C and B′+adv session, conductor settings, and log recovery.
+## Session 1 (Dec 5): fixed tempo, no music
+
+The default schedule needs no music and no network input. After **A** the robot
+stands for 2 s, ramps over 2 s into 2 cm squats about the 0.27 m center, squats
+for 12 s at 0.96665 Hz, ramps out over 2 s and then holds the center.
+0.96665 Hz is the squat rate of the song planned for the music session
+(115.998 BPM, one squat every second beat). Deploy from a checkout of this
+branch, without `--rhythm_trial`:
+
+```bash
+python3 scripts/deploy_go2_remote.py --host unitree@192.168.123.18 \
+  --bundle logs/policies/stance_v6_C
+```
+
+The terminal prints `Using custom implementation Go2RhythmDeploy`. After the
+stop procedure returns the robot to recovery, **A** replays the profile from
+the start. This branch's `custom_config.py` and `deploy_config.py` apply the
+50 Hz loop, gains 20/0.5 and disabled EMA from the team file; the team file
+copied into another checkout falls back to the course defaults.
+
+The
+[team runbook](https://github.com/HuaijinPeter/BigRedGym/blob/dev/docs/go2rhythm-hardware.md#session-1-dec-5-fixed-tempo-no-music)
+gives the order of trials, log recovery and the simulation baseline. The music
+session with the conductor is planned for Dec 6; see the
+[H4 runbook](https://github.com/HuaijinPeter/BigRedGym/blob/dev/docs/go2rhythm-hardware.md#h4-in-upson-522).
 The [original booking branch URL](https://github.com/HuaijinPeter/BigRedGym/tree/dev)
 points to the team checkout with both policies.
