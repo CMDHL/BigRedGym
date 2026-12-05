@@ -20,6 +20,9 @@ class CustomConfig(ABC):
     exp_moving_avg = True
     control_log_fields = ()
 
+    def prepare_for_deployment(self) -> None:
+        """Open required resources before the controller connects to the robot."""
+
     def get_log_metadata(self) -> dict:
         return {}
 

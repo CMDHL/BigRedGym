@@ -116,7 +116,6 @@ class PhaseReceiver:
         self.reset()
         if port is not None:
             self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             self.sock.bind((host, int(port)))
             self.sock.settimeout(0.2)
             self._thread = threading.Thread(target=self._listen, daemon=True)

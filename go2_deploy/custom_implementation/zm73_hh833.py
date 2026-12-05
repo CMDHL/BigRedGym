@@ -61,6 +61,10 @@ class _RhythmSchedule:
         if self.trial_id:
             self.schedule_source = "stream"
 
+    def prepare_for_deployment(self):
+        if self.schedule_source == "stream":
+            self._stream()
+
     def get_log_metadata(self):
         return {
             "trial_id": self.trial_id,

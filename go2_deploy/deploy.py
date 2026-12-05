@@ -63,6 +63,7 @@ def main():
 
         policy, cfg = None, DeployConfig(custom_impl)
     print(f"Using custom implementation {type(cfg.custom_impl).__name__}")
+    cfg.custom_impl.prepare_for_deployment()
     rl_controller = RLController(cfg, policy)
 
     # CycloneDDS 0.10.2 bug workaround
