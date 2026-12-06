@@ -23,9 +23,27 @@ torque and no action EMA. Joystick velocity commands do not enter the policy.
 The standard RC controls apply, including **A** for custom control and
 **X** for e-stop.
 
+## Full-song fixed-tempo profile
+
+The current default commands **6 cm** amplitude about a **0.27 m** center
+at **0.96665 Hz**. The 13 ms advance belongs to B′+adv. There are 2 s standing,
+2 s ramping in, **299.259 s at full amplitude**, and 2 s ramping out, for a
+305.259 s nominal profile before the controller holds center. The steady
+duration is the nearest millisecond to the decoded length of the supplied
+44.1 kHz recording of 发如雪 (13,197,312 sample frames).
+
+Launch the bundled actor without `--rhythm_trial` to select this profile.
+The built-in phase clock drives the robot. The MuJoCo expectation video uses
+the same fixed profile and aligns a copy of the original audio to its nominal
+beat grid. The deployed actor still runs at 50 Hz with kp/kd 20/0.5 and EMA off.
+The UDP mode retains its separate 3 cm receiver cap. The 6 cm full-song
+profile is a simulation expectation pending hardware validation.
+
 ## Session 1 (Dec 5): fixed tempo, no music
 
-The default schedule needs no music and no network input. After **A** the robot
+This record describes the historical `ab0fca2` checkout.
+
+The December 5 schedule used the built-in fixed phase clock. After **A** the robot
 stands for 2 s, ramps over 2 s into 2 cm squats about the 0.27 m center, squats
 for 12 s at 0.96665 Hz, ramps out over 2 s and then holds the center.
 0.96665 Hz is the squat rate of the song planned for the music session
