@@ -242,7 +242,7 @@ def test_stance_v6_observations_and_trial_restart(task_name):
 
 
 def test_session_profile():
-    """Both policies use the 6 cm, full-song fixed profile."""
+    """Both policies use the 6 cm fixed profile for the edited clip."""
     from go2_deploy.custom_implementation.zm73_hh833 import _RhythmSchedule
 
     assert _RhythmSchedule.schedule_source == "fixed"
@@ -255,7 +255,7 @@ def test_session_profile():
         _RhythmSchedule.ramp_s,
         _RhythmSchedule.steady_s,
     )
-    assert profile == (2.0, 2.0, 299.259)
+    assert profile == (2.0, 2.0, 284.4)
 
 
 @pytest.mark.parametrize("task_name", ["go2rhythm_reactive"])
